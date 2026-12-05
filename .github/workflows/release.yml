@@ -110,9 +110,21 @@ jobs:
           {
             echo "### Pending manual steps for $GITHUB_REF_NAME"
             echo
-            echo "1. Fetch the staged tarball: \`npm stage list stackfold\`, \`npm stage view <stage-id>\`, then \`npm stage download <stage-id>\`."
-            echo "2. In an empty temporary folder, install it: \`npm install <path-to-the-downloaded-tgz>\`."
-            echo "3. There, run the installed binary: \`npx --no-install stackfold --version\` and \`npx --no-install stackfold list\`."
+            echo "1. Find the staged version: \`npm stage list stackfold\`, then \`npm stage view <stage-id>\`."
+            echo "2. Download and install the staged tarball in a new folder outside the repository (PowerShell):"
+            echo
+            echo "   \`\`\`powershell"
+            echo "   \$check = \"\$HOME\\stage-check-$version-\$(Get-Date -Format yyyyMMdd-HHmmss)\""
+            echo "   New-Item -ItemType Directory \$check"
+            echo "   Set-Location \$check"
+            echo "   npm stage download <stage-id>"
+            echo "   npm init -y"
+            echo "   npm install (Get-Item .\\stackfold-*.tgz).FullName"
+            echo "   .\\node_modules\\.bin\\stackfold.cmd --version"
+            echo "   .\\node_modules\\.bin\\stackfold.cmd list"
+            echo "   \`\`\`"
+            echo
+            echo "3. The version printed must be $version, and the list of plugins must show. In bash, the binary is \`./node_modules/.bin/stackfold\`."
             echo "4. Only if all of that works, approve it on npm (asks for 2FA): \`npm stage approve <stage-id>\`. Otherwise run \`npm stage reject <stage-id>\`, delete the draft release and fix."
             echo "5. Once npm shows it as available, publish the draft GitHub Release: \`$publish_draft\`."
           } >> "$GITHUB_STEP_SUMMARY"
