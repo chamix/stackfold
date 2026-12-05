@@ -265,17 +265,39 @@ describe('release workflow — the GitHub Release never precedes the registry (S
   it('asks to try the staged tarball itself before approving it', () => {
     const summary = summaryGroup(logicalLines()).body.join('\n');
     const inOrder = [
+      'npm stage list stackfold',
+      'npm stage view <stage-id>',
       'npm stage download <stage-id>',
-      'empty temporary folder',
-      'npm install <path-to-the-downloaded-tgz>',
-      'npx --no-install stackfold --version',
-      'npx --no-install stackfold list',
       'npm stage approve <stage-id>',
       '$publish_draft',
     ];
     const positions = inOrder.map((text) => summary.indexOf(text));
     expect(inOrder.filter((_, i) => positions[i] === -1)).toEqual([]);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  });
+
+  /*
+   * `npx` can run a copy installed somewhere else, and an install without a
+   * local package.json can land in a parent directory: either way the check
+   * passes without running the staged tarball.
+   */
+  it('tries the tarball in a fresh folder of its own and runs its binary by explicit path, never through npx', () => {
+    const { body } = summaryGroup(logicalLines());
+    const fences = body.flatMap((line, index) => (line.includes(String.raw`\`\`\``) ? [index] : []));
+    expect(fences).toHaveLength(2);
+
+    // The exact copyable block: order matters, and it carries no comment that could swallow a command.
+    expect(body.slice(fences[0]! + 1, fences[1]!)).toEqual([
+      String.raw`echo " \$check = \"\$HOME\\stage-check-$version-\$(Get-Date -Format yyyyMMdd-HHmmss)\""`,
+      String.raw`echo " New-Item -ItemType Directory \$check"`,
+      String.raw`echo " Set-Location \$check"`,
+      String.raw`echo " npm stage download <stage-id>"`,
+      String.raw`echo " npm init -y"`,
+      String.raw`echo " npm install (Get-Item .\\stackfold-*.tgz).FullName"`,
+      String.raw`echo " .\\node_modules\\.bin\\stackfold.cmd --version"`,
+      String.raw`echo " .\\node_modules\\.bin\\stackfold.cmd list"`,
+    ]);
+    expect(body.filter((line) => /\bnpx\b/.test(line))).toEqual([]);
   });
 
   it('writes the pending manual steps to the job summary', () => {
