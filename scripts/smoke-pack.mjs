@@ -10,6 +10,18 @@
  * (`loadTemplate: template file not found` on every command, including
  * `--version`, because `plugin-builder` loads its templates eagerly).
  *
+ * It also proves `stackfold scaffold synth` works from the installed
+ * package (PKG-002): the tarball is packed once and installed into two
+ * separate sandboxes, `default` and `scripts-blocked`
+ * (`--ignore-scripts`, so the "dependency install scripts did not run"
+ * state is forced here and does not depend on this machine's npm
+ * version). Each one runs `--version`, `list`, then synthesizes a fixture
+ * `scaffold.ts` with a `validate` closure, registers the emitted
+ * `scaffold.js` in the sandbox project and checks that `list` shows it.
+ *
+ * Both installs are local (into a project): global installs are not
+ * covered.
+ *
  * Run via `npm run smoke:pack`. Called from `ci.yml` on every push/PR and
  * from `release.yml` after `npm test` and before `Publish`.
  *
@@ -20,7 +32,7 @@
  * true, maxRetries: 10, retryDelay: 100 })`.
  */
 import { execa } from 'execa';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,6 +40,25 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DIST_DIR = join(REPO_ROOT, 'dist');
+
+const SANDBOXES = [
+  { label: 'default', installFlags: [], expectScriptsSkipped: false },
+  { label: 'scripts-blocked', installFlags: ['--ignore-scripts'], expectScriptsSkipped: true },
+];
+
+const FIXTURE_ID = 'smoke-synth-fixture';
+
+/** The `\\n` below must reach the fixture file as the two characters backslash + n. */
+const FIXTURE_SOURCE = [
+  "import { defineScaffold, file, toValidate, pluginIdSchema } from 'stackfold/authoring';",
+  'export default defineScaffold({',
+  `  id: '${FIXTURE_ID}',`,
+  "  description: 'smoke:pack synth fixture',",
+  "  questions: [{ id: 'name', message: 'Name', type: 'input', validate: toValidate(pluginIdSchema) }],",
+  "  steps: [file('README.md', '{{name}}\\n')],",
+  '});',
+  '',
+].join('\n');
 
 function log(step, message) {
   console.log(`\n[${step}] ${message}`);
@@ -59,14 +90,110 @@ async function runCaptured(label, command, args, options) {
   }
 }
 
+/**
+ * Premise of the `scripts-blocked` sandbox: esbuild's postinstall did not
+ * run, so `bin/esbuild` is still the JS shim shipped in its tarball (the
+ * postinstall swaps it for the native binary). It never does that swap on
+ * Windows, so the file proves nothing there.
+ */
+async function assertEsbuildPostinstallDidNotRun(label, sandboxDir) {
+  if (process.platform === 'win32') {
+    console.log(`\n[${label}] premise check skipped on Windows: esbuild does not replace bin/esbuild there.`);
+    return;
+  }
+  const binPath = join(sandboxDir, 'node_modules', 'esbuild', 'bin', 'esbuild');
+  const head = (await readFile(binPath)).subarray(0, 2).toString('latin1');
+  if (head !== '#!') {
+    throw new Error(
+      `[${label}] premise broken: "${binPath}" does not start with "#!", so esbuild's postinstall appears to have run`
+    );
+  }
+  console.log(`\n[${label}] premise holds: esbuild's postinstall did not run (bin/esbuild is still the JS shim).`);
+}
+
+/** Synthesizes the fixture with the installed CLI, registers the emitted module and checks that `list` shows it. */
+async function checkSynth({ label, sandboxDir, cliEntry, env }) {
+  const fixtureDir = join(sandboxDir, 'fixture');
+  await mkdir(fixtureDir);
+  await writeFile(join(fixtureDir, 'package.json'), JSON.stringify({ type: 'module' }), 'utf8');
+  await writeFile(join(fixtureDir, 'scaffold.ts'), FIXTURE_SOURCE, 'utf8');
+
+  const cli = (...args) =>
+    runCaptured(`${label}: stackfold ${args.join(' ')}`, 'node', [cliEntry, ...args], { cwd: sandboxDir, env });
+
+  const synthResult = await cli('scaffold', 'synth', fixtureDir);
+  const modulePath = join(fixtureDir, 'scaffold.js');
+  const missingFiles = [join(fixtureDir, 'scaffold.json'), modulePath].filter((path) => !existsSync(path));
+  if (missingFiles.length > 0) {
+    throw new Error(
+      `[${label}] "scaffold synth" exited 0 but did not write ${JSON.stringify(missingFiles)}.\n` +
+        `--- stdout ---\n${synthResult.stdout}\n--- stderr ---\n${synthResult.stderr}`
+    );
+  }
+
+  await cli('plugin', 'register', modulePath, '--project');
+
+  const listResult = await cli('list');
+  if (!listResult.stdout.includes(FIXTURE_ID)) {
+    throw new Error(
+      `[${label}] "stackfold list" does not show the registered "${FIXTURE_ID}".\n` +
+        `--- stdout ---\n${listResult.stdout}\n--- stderr ---\n${listResult.stderr}`
+    );
+  }
+}
+
+/** Installs the tarball into a fresh sandbox under `tmpRoot` and runs every check against that installation. */
+async function checkInstalled({ label, installFlags, expectScriptsSkipped, tmpRoot, tarballPath, env, expectedVersion, pluginIds }) {
+  const sandboxDir = join(tmpRoot, `sandbox-${label}`);
+  await mkdir(sandboxDir);
+
+  log(label, 'Installing the packed tarball into a brand-new sandbox (no repo node_modules involved)...');
+  await writeFile(
+    join(sandboxDir, 'package.json'),
+    JSON.stringify({ name: 'stackfold-smoke-pack-sandbox', private: true }),
+    'utf8'
+  );
+  await run(`${label}: npm install`, 'npm', ['install', tarballPath, '--no-audit', '--no-fund', ...installFlags], {
+    cwd: sandboxDir,
+    env,
+  });
+  if (expectScriptsSkipped) {
+    await assertEsbuildPostinstallDidNotRun(label, sandboxDir);
+  }
+
+  const cliEntry = join(sandboxDir, 'node_modules', 'stackfold', 'dist', 'cli', 'index.js');
+  if (!existsSync(cliEntry)) {
+    throw new Error(`[${label}] expected the installed CLI entry point at "${cliEntry}", but it does not exist`);
+  }
+
+  log(label, 'Running the installed binary: "--version" and "list"...');
+  const versionResult = await runCaptured(`${label}: stackfold --version`, 'node', [cliEntry, '--version'], {
+    cwd: sandboxDir,
+    env,
+  });
+  const printedVersion = versionResult.stdout.trim();
+  if (printedVersion !== expectedVersion) {
+    throw new Error(`[${label}] expected "stackfold --version" to print "${expectedVersion}", got "${printedVersion}"`);
+  }
+
+  const listResult = await runCaptured(`${label}: stackfold list`, 'node', [cliEntry, 'list'], { cwd: sandboxDir, env });
+  const missingFromList = pluginIds.filter((id) => !listResult.stdout.includes(id));
+  if (missingFromList.length > 0) {
+    throw new Error(
+      `[${label}] "stackfold list" is missing built-in plugin id(s) ${JSON.stringify(missingFromList)}.\n--- stdout ---\n${listResult.stdout}`
+    );
+  }
+
+  log(label, 'Running the installed binary: "scaffold synth", "plugin register" and "list"...');
+  await checkSynth({ label, sandboxDir, cliEntry, env });
+}
+
 async function main() {
   if (!existsSync(DIST_DIR)) {
     throw new Error(`smoke:pack requires a built dist/ — run "npm run build" first (expected to find: ${DIST_DIR})`);
   }
 
-  const { version: expectedVersion } = JSON.parse(
-    await (await import('node:fs/promises')).readFile(join(REPO_ROOT, 'package.json'), 'utf8')
-  );
+  const { version: expectedVersion } = JSON.parse(await readFile(join(REPO_ROOT, 'package.json'), 'utf8'));
 
   // Built-in plugin ids, derived from dist/plugins/* — never hardcoded, so
   // a future plugin is covered automatically (functional_domain.md
@@ -82,17 +209,15 @@ async function main() {
   const tmpRoot = realpathSync.native(tmpRootRaw);
   const homeDir = join(tmpRoot, 'home');
   const packDestination = join(tmpRoot, 'pack');
-  const sandboxRoot = join(tmpRoot, 'sandbox');
   await mkdir(homeDir, { recursive: true });
   await mkdir(packDestination, { recursive: true });
-  await mkdir(sandboxRoot, { recursive: true });
 
   // Isolates user-level npm state (config, cache lookups) so this run
   // never depends on — or mutates — the real operator's home directory.
   const env = { ...process.env, HOME: homeDir, USERPROFILE: homeDir };
 
   try {
-    log('1/3', 'Packing this repo into a real tarball (no network, no doubles)...');
+    log('pack', 'Packing this repo into a real tarball (no network, no doubles)...');
     await run('npm pack', 'npm', ['pack', '--pack-destination', packDestination], { cwd: REPO_ROOT, env });
     const tarballs = (await readdir(packDestination)).filter((name) => name.endsWith('.tgz'));
     if (tarballs.length !== 1) {
@@ -100,38 +225,13 @@ async function main() {
     }
     const tarballPath = join(packDestination, tarballs[0]);
 
-    log('2/3', 'Installing the packed tarball into a brand-new sandbox (no repo node_modules involved)...');
-    await writeFile(
-      join(sandboxRoot, 'package.json'),
-      JSON.stringify({ name: 'stackfold-smoke-pack-sandbox', private: true }),
-      'utf8'
+    for (const sandbox of SANDBOXES) {
+      await checkInstalled({ ...sandbox, tmpRoot, tarballPath, env, expectedVersion, pluginIds });
+    }
+
+    console.log(
+      `\n✔ smoke:pack: the installed tarball starts, lists every built-in plugin and runs "scaffold synth" (sandboxes: ${SANDBOXES.map((s) => s.label).join(', ')}).`
     );
-    await run('npm install', 'npm', ['install', tarballPath, '--no-audit', '--no-fund'], { cwd: sandboxRoot, env });
-
-    const cliEntry = join(sandboxRoot, 'node_modules', 'stackfold', 'dist', 'cli', 'index.js');
-    if (!existsSync(cliEntry)) {
-      throw new Error(`expected the installed CLI entry point at "${cliEntry}", but it does not exist`);
-    }
-
-    log('3/3', 'Running the installed binary: "--version" and "list"...');
-    const versionResult = await runCaptured('stackfold --version', 'node', [cliEntry, '--version'], {
-      cwd: sandboxRoot,
-      env,
-    });
-    const printedVersion = versionResult.stdout.trim();
-    if (printedVersion !== expectedVersion) {
-      throw new Error(`expected "stackfold --version" to print "${expectedVersion}", got "${printedVersion}"`);
-    }
-
-    const listResult = await runCaptured('stackfold list', 'node', [cliEntry, 'list'], { cwd: sandboxRoot, env });
-    const missingFromList = pluginIds.filter((id) => !listResult.stdout.includes(id));
-    if (missingFromList.length > 0) {
-      throw new Error(
-        `"stackfold list" is missing built-in plugin id(s) ${JSON.stringify(missingFromList)}.\n--- stdout ---\n${listResult.stdout}`
-      );
-    }
-
-    console.log('\n✔ smoke:pack: the installed tarball starts and lists every built-in plugin.');
   } finally {
     await rm(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
