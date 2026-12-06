@@ -17,12 +17,21 @@ npx stackfold init electron-stackfold ./my-app
 Requires Node.js **22+**.
 
 > **npm 12 and install scripts.** npm 12 blocks dependency install scripts
-> unless they are approved in `allowScripts`, so a global install may print
-> `1 package had install scripts blocked ... esbuild`. It is harmless:
-> `esbuild` (pulled in by the `tsx` runtime dependency) takes its binary
-> from the platform-specific package npm installs anyway, and `install.js`
-> is only an optimisation — stackfold works without approving it. To
-> silence the warning once, use `npm install -g stackfold --allow-scripts=esbuild`.
+> unless they are approved in `allowScripts`, so installing stackfold may print
+> `1 package had install scripts blocked ... esbuild`. `esbuild` is a runtime
+> dependency of stackfold (`tsx` also pulls it in), and its binary comes from
+> the platform-specific `@esbuild/*` package, so stackfold works without
+> approving the script, `stackfold scaffold synth` included (verified on local
+> installs, on Linux x64 with npm 12.2.1).
+>
+> The exception: if you omit optional dependencies (`--omit=optional`) while
+> the script is blocked, `scaffold synth` fails. Reinstall without that option.
+>
+> To silence the warning on a global install, use
+> `npm install -g stackfold --allow-scripts=esbuild`. In a project, set
+> `allowScripts` in `package.json` instead; npm rejects the flag there with
+> `EALLOWSCRIPTS`. See the
+> [npm install scripts documentation](https://docs.npmjs.com/cli/v12/commands/npm-install-scripts).
 
 ## Quick start
 
