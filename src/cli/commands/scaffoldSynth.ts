@@ -34,6 +34,18 @@
  * `import.meta.dirname` before calling `loadTemplate()`) to call time
  * rather than module-evaluation time, without requiring it.
  *
+ * Resolving `stackfold/authoring` (HALL-017): a `scaffold.ts` imports the
+ * authoring API by its package specifier, which Node resolves from the
+ * plugin's own directory. With a global or `npx` install no `stackfold` is
+ * reachable from there, so `runScaffoldSynth()` runs inside
+ * `infra/authoringResolver.ts`'s `withAuthoringFallback()`: a plugin that can
+ * reach its own `stackfold` keeps using it; otherwise that one specifier
+ * resolves to the running CLI's authoring module (and nothing else is
+ * rescued). The scope covers both imports `synth` performs (the `scaffold.ts`
+ * and the verification import of the emitted `scaffold.js`); loading that
+ * `scaffold.js` later is covered the same way in
+ * `infra/dynamicPluginRegistry.ts`.
+ *
  * Precondition (undocumented at the type level, but real): `<dir>` must
  * resolve under an ESM-`"type": "module"` package context — the same one
  * every other `.ts` file in this repository already lives under. Every
@@ -92,11 +104,27 @@ export function registerScaffoldSynthCommand(program: Command, deps: ScaffoldSyn
     });
 }
 
-/** Returns the process exit code; never throws. */
+/**
+ * Returns the process exit code; never throws. The whole run (loading the
+ * author's `scaffold.ts` AND `synth`'s own verifying `import()` of the emitted
+ * `scaffold.js`, which keeps `stackfold/authoring` external too) happens
+ * inside `withAuthoringFallback()` (HALL-017): `stackfold/authoring` falls
+ * back to the running CLI when the plugin directory cannot resolve it. The
+ * helper is imported lazily so no other command loads it.
+ */
 export async function runScaffoldSynth(
   dir: string,
   deps: ScaffoldSynthCommandDependencies,
   options: { emitJs?: boolean } = {}
+): Promise<number> {
+  const { withAuthoringFallback } = await import('../../infra/authoringResolver.js');
+  return withAuthoringFallback(() => synthWithinFallback(dir, deps, options));
+}
+
+async function synthWithinFallback(
+  dir: string,
+  deps: ScaffoldSynthCommandDependencies,
+  options: { emitJs?: boolean }
 ): Promise<number> {
   const { stdout, stderr } = deps;
   const scaffoldTsPath = resolve(dir, 'scaffold.ts');

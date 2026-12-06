@@ -1,8 +1,14 @@
-import { resolve as resolvePath } from 'node:path';
+import { execFile } from 'node:child_process';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve as resolvePath } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
   DynamicPluginRegistry,
   loadPluginFromSource,
+  realImportSource,
   type PluginConfigEntry,
   type PluginConfigStore,
   type PluginKind,
@@ -352,5 +358,55 @@ describe('DynamicPluginRegistry', () => {
     await registry.resolve('shared');
 
     expect(calls).toEqual([projectSharedPath]);
+  });
+});
+
+describe('realImportSource — scaffold-module (HALL-017, real import, no double)', () => {
+  // A literal `import()` inside a vitest worker is resolved by vite's runner,
+  // never by Node's resolver, so this runs the real `loadPluginFromSource` +
+  // `realImportSource` in a real child `node` process (through `tsx`, as
+  // `npm run dev` does) against a real directory tree under the OS temp dir.
+  it('loads a scaffold.js whose external "stackfold/authoring" import cannot resolve from its own directory', async () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
+    const registryUrl = pathToFileURL(join(repoRoot, 'src/infra/dynamicPluginRegistry.ts')).href;
+    const evaluatorUrl = pathToFileURL(join(repoRoot, 'src/infra/expressionEvaluator.ts')).href;
+    const script = `
+      import { loadPluginFromSource, realImportSource } from ${JSON.stringify(registryUrl)};
+      import { JsonLogicExpressionEvaluator } from ${JSON.stringify(evaluatorUrl)};
+      const plugin = await loadPluginFromSource('scaffold.js', 'scaffold-module', process.argv[1], new JsonLogicExpressionEvaluator(), realImportSource);
+      console.log('LOADED:' + plugin.id);
+    `;
+
+    // The shape `scaffold synth` emits: `packages: 'external'` leaves the bare
+    // specifier in place. The directory has no node_modules in any ancestor,
+    // like a plugin next to a globally-installed CLI.
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'stackfold-registry-authoring-')));
+    try {
+      await writeFile(join(dir, 'package.json'), '{"type":"module"}\n', 'utf8');
+      await writeFile(
+        join(dir, 'scaffold.js'),
+        [
+          "import { defineScaffold, file } from 'stackfold/authoring';",
+          'export default defineScaffold({',
+          "  id: 'hall-017-registry',",
+          "  description: 'external authoring import',",
+          "  questions: [{ id: 'name', message: 'Name', type: 'input', default: 'x', validate: (v) => (v ? true : 'required') }],",
+          "  steps: [file('README.md', '{{name}}')],",
+          '});',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        ['--import', 'tsx', '--input-type=module', '-e', script, dir],
+        { cwd: repoRoot, encoding: 'utf8' }
+      );
+
+      expect(stdout).toContain('LOADED:hall-017-registry');
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
   });
 });

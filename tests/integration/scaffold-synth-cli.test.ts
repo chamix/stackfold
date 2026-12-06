@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runScaffoldSynth, type ScaffoldSynthCommandDependencies } from '../../src/cli/commands/scaffoldSynth.js';
 import { runPluginRegister, type PluginCommandDependencies } from '../../src/cli/commands/plugin.js';
@@ -148,6 +150,76 @@ export const scaffold = defineScaffold({
     const outputPath = join(pluginDir, 'scaffold.json');
     const parsed = JSON.parse(await readFile(outputPath, 'utf8')) as ScaffoldDefinition;
     expect(parsed.steps).toEqual([{ action: 'npmInstall', params: {} }]);
+  });
+
+  it('HALL-017: synthesizes a scaffold.ts that imports "stackfold/authoring" from a directory with no node_modules (global/npx install)', async () => {
+    // `pluginDir` lives under the OS temp dir: no ancestor holds a
+    // `node_modules/stackfold`, exactly like a plugin created next to a
+    // globally-installed CLI. The bare specifier must resolve against the
+    // running CLI instead.
+    await writeFile(
+      join(pluginDir, 'scaffold.ts'),
+      `import { defineScaffold, file } from 'stackfold/authoring';
+
+export default defineScaffold({
+  id: 'bare-authoring-fixture',
+  description: 'imports stackfold/authoring by its package specifier',
+  questions: [{ id: 'appName', message: 'App name', type: 'input', default: 'fixture-app' }],
+  steps: [file('README.md', '# {{appName}}')],
+});
+`,
+      'utf8'
+    );
+
+    const deps = makeDeps();
+    const code = await runScaffoldSynth(pluginDir, deps);
+
+    expect(deps.stderrLines).toEqual([]);
+    expect(code).toBe(0);
+    const written = JSON.parse(await readFile(join(pluginDir, 'scaffold.json'), 'utf8')) as { id: string };
+    expect(written.id).toBe('bare-authoring-fixture');
+  });
+
+  it('HALL-017: synthesizes a scaffold with a validate closure (scaffold.js emitted and verified) from a directory with no node_modules', async () => {
+    // The verifying `import()` of the emitted module inside `synth` keeps
+    // `stackfold/authoring` external too. A literal `import()` in vitest is
+    // resolved by vite's runner, never Node's, so this runs `runScaffoldSynth`
+    // in a real child `node` process (through `tsx`, as `npm run dev` does).
+    await writeFile(
+      join(pluginDir, 'scaffold.ts'),
+      `import { defineScaffold, file, toValidate, pluginIdSchema } from 'stackfold/authoring';
+
+export default defineScaffold({
+  id: 'bare-authoring-closure',
+  description: 'validate closure + bare stackfold/authoring import',
+  questions: [{ id: 'name', message: 'Name', type: 'input', validate: toValidate(pluginIdSchema) }],
+  steps: [file('README.md', '{{name}}')],
+});
+`,
+      'utf8'
+    );
+    const synthUrl = pathToFileURL(join(REPO_ROOT, 'src/cli/commands/scaffoldSynth.ts')).href;
+    const script = `
+      import { runScaffoldSynth } from ${JSON.stringify(synthUrl)};
+      const errors = [];
+      const code = await runScaffoldSynth(process.argv[1], { stdout: () => {}, stderr: (l) => errors.push(l) });
+      console.log('SYNTH:' + JSON.stringify({ code, errors }));
+    `;
+
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-e', script, pluginDir],
+      { cwd: REPO_ROOT, encoding: 'utf8' }
+    );
+
+    const report = JSON.parse(stdout.split('\n').find((l) => l.startsWith('SYNTH:'))!.slice('SYNTH:'.length)) as {
+      code: number;
+      errors: string[];
+    };
+    expect(report.errors).toEqual([]);
+    expect(report.code).toBe(0);
+    await expect(stat(join(pluginDir, 'scaffold.js'))).resolves.toBeTruthy();
+    await expect(stat(join(pluginDir, 'scaffold.json'))).resolves.toBeTruthy();
   });
 
   it('exits 1 and writes nothing when the ScaffoldDefinition fails structural validation', async () => {
