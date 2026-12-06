@@ -269,10 +269,16 @@ A few rules follow directly from that:
   <dir>` first (see [`stackfold scaffold synth
   <dir>`](#stackfold-scaffold-synth-dir) above) — register the `.js`/`.json`
   output, never the `.ts` source.
-- Any `stackfold/authoring` import inside `scaffold.js` resolves from the
-  plugin's own directory, following Node's normal module resolution — the
-  `stackfold` package must be reachable from there (e.g. an installed
-  dependency), not from wherever `stackfold` itself happens to run from.
+- A `stackfold/authoring` import inside `scaffold.js` (on `plugin register`
+  and on later CLI runs) resolves from the plugin's own directory first, so
+  a local `stackfold` (a dependency, or one in an ancestor `node_modules`)
+  wins and can pin a version. If it can't be resolved there, stackfold uses
+  its own copy, the version of the running CLI, with no warning. A plugin
+  with no local `stackfold` therefore uses the CLI's version. This fallback
+  applies only to `stackfold/authoring`; any other missing package still
+  fails with Node's own error. `kind: npm-package` plugins are unchanged.
+  The same rule covers a `scaffold.ts` during `stackfold scaffold synth`,
+  including the check of the emitted `scaffold.js`.
 - A sibling `.hbs` template loads via `loadTemplate(import.meta.dirname,
   ...)`, so it must stay next to the module wherever that module is
   registered from.
@@ -286,7 +292,7 @@ Three literal error messages cover the broken cases above:
 |---|---|
 | The module has no default export | `stackfold plugin register: "<path>" has no default export` |
 | A `.ts` file is given directly to `stackfold plugin register` | `stackfold plugin register: "<path>" is a TypeScript scaffold source — TS is authoring-time only, never a runtime contract. Run "stackfold scaffold synth <dir>" first, then register the resulting scaffold.json.` |
-| A `stackfold/authoring` import can't resolve from the plugin's own directory | `stackfold plugin register: Cannot find package 'stackfold' imported from <path>` |
+| The running stackfold's own authoring module is missing (a broken install), so the `stackfold/authoring` fallback has nothing to resolve to | `cannot resolve "stackfold/authoring" from the plugin directory, and the running stackfold has no authoring module to fall back to (looked for: <paths>). Reinstall stackfold.` |
 
 ## External plugins
 
@@ -400,7 +406,8 @@ plugins](#built-in-plugins) above). See the
 ## Authoring a plugin without a repo checkout
 
 `plugin-scaffold` (above) is exactly this: run `stackfold init
-plugin-scaffold ./my-plugin` from anywhere — no checkout, no access to
+plugin-scaffold ./my-plugin` from any folder, with a global install or
+`npx` — no checkout, no local `stackfold` install, no access to
 `stackfold`'s own source — and you get a real, TS-authored plugin
 synthesized by the same `stackfold scaffold synth` pipeline
 `plugin-builder` uses internally, ready for `stackfold plugin register`.

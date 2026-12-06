@@ -12,15 +12,24 @@
  *
  * It also proves `stackfold scaffold synth` works from the installed
  * package (PKG-002): the tarball is packed once and installed into two
- * separate sandboxes, `default` and `scripts-blocked`
+ * separate local sandboxes, `default` and `scripts-blocked`
  * (`--ignore-scripts`, so the "dependency install scripts did not run"
  * state is forced here and does not depend on this machine's npm
  * version). Each one runs `--version`, `list`, then synthesizes a fixture
  * `scaffold.ts` with a `validate` closure, registers the emitted
  * `scaffold.js` in the sandbox project and checks that `list` shows it.
  *
- * Both installs are local (into a project): global installs are not
- * covered.
+ * A third scenario, `global` (HALL-017), installs the same tarball with
+ * `npm install -g <tarball> --prefix <tmp>` and drives the installed bin
+ * from a work directory with no `node_modules` in any ancestor, which is
+ * what a global or `npx` user has: `init plugin-scaffold <id>` (whose
+ * `postInit` runs `stackfold scaffold synth` via PATH) must exit 0 and
+ * leave `scaffold.json`, then a fixture with a `validate` closure is
+ * synthesized, its `scaffold.js` registered and `list` must show it. This
+ * is the case where `stackfold/authoring` cannot resolve from the plugin's
+ * own directory and must resolve against the running CLI. The prefix and
+ * `HOME`/`USERPROFILE` are set explicitly, so the check does not depend on
+ * inherited `npm_config_*` (HALL-018 is a separate, open item).
  *
  * Run via `npm run smoke:pack`. Called from `ci.yml` on every push/PR and
  * from `release.yml` after `npm test` and before `Publish`.
@@ -35,7 +44,7 @@ import { execa } from 'execa';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -46,6 +55,7 @@ const SANDBOXES = [
   { label: 'scripts-blocked', installFlags: ['--ignore-scripts'], expectScriptsSkipped: true },
 ];
 
+const GLOBAL_LABEL = 'global';
 const FIXTURE_ID = 'smoke-synth-fixture';
 
 /** The `\\n` below must reach the fixture file as the two characters backslash + n. */
@@ -111,15 +121,15 @@ async function assertEsbuildPostinstallDidNotRun(label, sandboxDir) {
   console.log(`\n[${label}] premise holds: esbuild's postinstall did not run (bin/esbuild is still the JS shim).`);
 }
 
-/** Synthesizes the fixture with the installed CLI, registers the emitted module and checks that `list` shows it. */
-async function checkSynth({ label, sandboxDir, cliEntry, env }) {
-  const fixtureDir = join(sandboxDir, 'fixture');
+/**
+ * Synthesizes the fixture with the installed CLI, registers the emitted module and checks that `list` shows it.
+ * `cli(...args)` runs the installed CLI (with `cwd` as its working directory) and returns the captured result.
+ */
+async function checkSynth({ label, cwd, cli }) {
+  const fixtureDir = join(cwd, 'fixture');
   await mkdir(fixtureDir);
   await writeFile(join(fixtureDir, 'package.json'), JSON.stringify({ type: 'module' }), 'utf8');
   await writeFile(join(fixtureDir, 'scaffold.ts'), FIXTURE_SOURCE, 'utf8');
-
-  const cli = (...args) =>
-    runCaptured(`${label}: stackfold ${args.join(' ')}`, 'node', [cliEntry, ...args], { cwd: sandboxDir, env });
 
   const synthResult = await cli('scaffold', 'synth', fixtureDir);
   const modulePath = join(fixtureDir, 'scaffold.js');
@@ -140,6 +150,77 @@ async function checkSynth({ label, sandboxDir, cliEntry, env }) {
         `--- stdout ---\n${listResult.stdout}\n--- stderr ---\n${listResult.stderr}`
     );
   }
+}
+
+/**
+ * Throws if `dir` or any ancestor holds a `node_modules/stackfold`: the global scenario must not be able to
+ * resolve `stackfold` upwards. (An unrelated `node_modules` in a shared temp dir is harmless and not checked.)
+ */
+function assertNoStackfoldAbove(label, dir) {
+  for (let current = dir; ; current = dirname(current)) {
+    if (existsSync(join(current, 'node_modules', 'stackfold'))) {
+      throw new Error(`[${label}] premise broken: "${join(current, 'node_modules', 'stackfold')}" exists above the work directory "${dir}"`);
+    }
+    if (current === parse(current).root) return;
+  }
+}
+
+/**
+ * HALL-017: installs the tarball globally (`--prefix`) and runs the authoring
+ * loop from a work directory that cannot resolve `stackfold` by itself.
+ */
+async function checkGlobalInstall({ label, tmpRoot, tarballPath, env }) {
+  const prefixDir = join(tmpRoot, 'global-prefix');
+  const workDir = join(tmpRoot, 'global-work');
+  await mkdir(prefixDir);
+  await mkdir(workDir);
+  assertNoStackfoldAbove(label, workDir);
+
+  log(label, 'Installing the packed tarball globally (npm install -g --prefix <tmp>)...');
+  await run(`${label}: npm install -g`, 'npm', ['install', '-g', tarballPath, '--prefix', prefixDir, '--no-audit', '--no-fund'], {
+    cwd: workDir,
+    env,
+  });
+
+  // npm puts the global bin shim in <prefix>/bin on POSIX and directly in <prefix> (as stackfold.cmd) on Windows.
+  const binDir = process.platform === 'win32' ? prefixDir : join(prefixDir, 'bin');
+  const binPath = join(binDir, process.platform === 'win32' ? 'stackfold.cmd' : 'stackfold');
+  if (!existsSync(binPath)) {
+    throw new Error(`[${label}] expected the globally installed bin at "${binPath}", but it does not exist`);
+  }
+  // `plugin-scaffold`'s postInit runs the bare `stackfold` through PATH, so the global bin dir has to be on it.
+  // Windows spells the variable `Path`, and a spread copy of `process.env` keeps that key: reading `env.PATH` would be
+  // undefined, and writing a second `PATH` key would shadow the real one and drop node from the child's PATH. Reuse the
+  // spelling the environment already has.
+  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
+  const globalEnv = { ...env, [pathKey]: `${binDir}${delimiter}${env[pathKey] ?? ''}` };
+  const cli = (...args) => runCaptured(`${label}: stackfold ${args.join(' ')}`, binPath, args, { cwd: workDir, env: globalEnv });
+
+  log(label, 'Running the globally installed binary: "init plugin-scaffold" from a directory with no node_modules above it...');
+  const pluginId = 'smoke-global-plugin';
+  const answers = {
+    pluginId,
+    displayName: 'Smoke Global Plugin',
+    description: 'smoke:pack global install scenario',
+    author: 'smoke:pack',
+  };
+  const initResult = await cli(
+    'init',
+    'plugin-scaffold',
+    pluginId,
+    '--no-open',
+    ...Object.entries(answers).flatMap(([key, value]) => ['--answer', `${key}=${value}`])
+  );
+  const scaffoldJsonPath = join(workDir, pluginId, 'scaffold.json');
+  if (!existsSync(scaffoldJsonPath)) {
+    throw new Error(
+      `[${label}] "init plugin-scaffold" exited 0 but did not write "${scaffoldJsonPath}".\n` +
+        `--- stdout ---\n${initResult.stdout}\n--- stderr ---\n${initResult.stderr}`
+    );
+  }
+
+  log(label, 'Running the globally installed binary: "scaffold synth", "plugin register" and "list" for a plugin with a validate closure...');
+  await checkSynth({ label, cwd: workDir, cli });
 }
 
 /** Installs the tarball into a fresh sandbox under `tmpRoot` and runs every check against that installation. */
@@ -185,7 +266,9 @@ async function checkInstalled({ label, installFlags, expectScriptsSkipped, tmpRo
   }
 
   log(label, 'Running the installed binary: "scaffold synth", "plugin register" and "list"...');
-  await checkSynth({ label, sandboxDir, cliEntry, env });
+  const cli = (...args) =>
+    runCaptured(`${label}: stackfold ${args.join(' ')}`, 'node', [cliEntry, ...args], { cwd: sandboxDir, env });
+  await checkSynth({ label, cwd: sandboxDir, cli });
 }
 
 async function main() {
@@ -229,8 +312,11 @@ async function main() {
       await checkInstalled({ ...sandbox, tmpRoot, tarballPath, env, expectedVersion, pluginIds });
     }
 
+    await checkGlobalInstall({ label: GLOBAL_LABEL, tmpRoot, tarballPath, env });
+
     console.log(
-      `\n✔ smoke:pack: the installed tarball starts, lists every built-in plugin and runs "scaffold synth" (sandboxes: ${SANDBOXES.map((s) => s.label).join(', ')}).`
+      `\n✔ smoke:pack: the installed tarball starts, lists every built-in plugin and runs "scaffold synth" (sandboxes: ${SANDBOXES.map((s) => s.label).join(', ')}), ` +
+        `and a global install runs "init plugin-scaffold" and registers a plugin with validate closures (scenario: ${GLOBAL_LABEL}).`
     );
   } finally {
     await rm(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

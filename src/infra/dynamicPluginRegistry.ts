@@ -39,6 +39,13 @@
  * criterion that an external plugin breaking after registration must never
  * take `stackfold list`/`init` down for the others.
  *
+ * `scaffold-module` sources (the `scaffold.js` emitted by `scaffold synth`)
+ * are imported inside `authoringResolver.ts`'s `withAuthoringFallback()`
+ * (HALL-017): their external `stackfold/authoring` import resolves from the
+ * plugin's own directory when it can (a local `stackfold` wins), and against
+ * the running CLI otherwise, so a plugin registered next to a global/`npx`
+ * install loads on `plugin register` and on every later CLI start.
+ *
  * Security (`.claude/knowledge/nodejs/security.md`, "Untrusted code
  * execution"): registering and resolving an external plugin runs that
  * plugin's own code the moment it's imported — the same trust level as
@@ -93,7 +100,14 @@ export async function realImportSource(resolvedSource: string, kind: PluginKind)
   if (kind === 'scaffold-json') {
     return import(moduleUrl, { with: { type: 'json' } });
   }
-  return import(moduleUrl);
+  // `scaffold-module`: the `scaffold.js` that `scaffold synth` emits keeps
+  // `import ... from "stackfold/authoring"` external. When the plugin's own
+  // directory cannot resolve it (global/`npx` install), it resolves against
+  // the running CLI for the duration of this import only (HALL-017); a local
+  // `stackfold` still wins. Lazily imported so no other kind or command
+  // loads the helper.
+  const { withAuthoringFallback } = await import('./authoringResolver.js');
+  return withAuthoringFallback(() => import(moduleUrl));
 }
 
 /**
