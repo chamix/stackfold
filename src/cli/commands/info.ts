@@ -1,6 +1,6 @@
 import type { Command } from 'commander';
 import type { PluginRegistry } from '../../core/ports.js';
-import { formatPluginInfo, formatPluginListEntry } from '../pluginHelp.js';
+import { formatPluginInfo } from '../pluginHelp.js';
 
 export interface InfoCommandDependencies {
   registry: PluginRegistry;
@@ -29,12 +29,7 @@ export async function runInfo(stack: string, deps: InfoCommandDependencies): Pro
 
   const plugin = await registry.resolve(stack);
   if (!plugin) {
-    stderr(`stackfold info: unknown stack "${stack}".`);
-    stderr('Available stacks:');
-    (await registry.list()).forEach((p, index) => {
-      if (index > 0) stderr('');
-      for (const line of formatPluginListEntry(p)) stderr(`  ${line}`);
-    });
+    stderr(`stackfold info: unknown stack "${stack}". Run \`stackfold list\` to see the available stacks.`);
     return 1;
   }
 

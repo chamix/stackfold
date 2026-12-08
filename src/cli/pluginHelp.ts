@@ -82,8 +82,8 @@ function wrapText(text: string, width: number): string[] {
  * indented onto its own line(s) — so a longer description reads as a
  * short, legible paragraph instead of one line that runs past the
  * terminal's right edge and wraps wherever the terminal happens to
- * break it. Used by `list`, `info`'s "unknown stack" fallback, and
- * `init`'s own "Available stacks" error listing.
+ * break it. Used by `list` and by `init`'s own "Available stacks" listing
+ * (when no stack argument is given).
  */
 export function formatPluginListEntry(plugin: StackfoldPlugin): string[] {
   return [
