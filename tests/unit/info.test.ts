@@ -30,21 +30,24 @@ describe('runInfo', () => {
     expect(stderr).toEqual([]);
   });
 
-  it('reports an unknown stack on stderr, lists available stacks, and returns 1', async () => {
+  it('reports an unknown stack as a single stderr line, without listing the catalog, and returns 1', async () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
+    let listCalls = 0;
     const plugin = fakePlugin('fake', 'fake description');
-    const registry: PluginRegistry = { resolve: async () => undefined, list: async () => [plugin] };
+    const registry: PluginRegistry = {
+      resolve: async () => undefined,
+      list: async () => {
+        listCalls += 1;
+        return [plugin];
+      },
+    };
 
     const code = await runInfo('rails', { registry, stdout: (l) => stdout.push(l), stderr: (l) => stderr.push(l) });
 
     expect(code).toBe(1);
     expect(stdout).toEqual([]);
-    expect(stderr).toEqual([
-      'stackfold info: unknown stack "rails".',
-      'Available stacks:',
-      '  fake',
-      '      fake description',
-    ]);
+    expect(stderr).toEqual(['stackfold info: unknown stack "rails". Run `stackfold list` to see the available stacks.']);
+    expect(listCalls).toBe(0);
   });
 });
