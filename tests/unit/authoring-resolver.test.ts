@@ -57,6 +57,49 @@ async function loadInChild(insideUrl: string, options: { candidates?: string[]; 
   return JSON.parse(line.slice('REPORT:'.length)) as ChildReport;
 }
 
+/**
+ * Same as CHILD_SCRIPT, but first neutralizes `module.registerHooks` (so `withAuthoringFallback` takes its
+ * `module.register` branch, the only one Node 22.0-22.14 has) and only then imports the resolver. The resolver is
+ * imported dynamically because a static import would be hoisted above the neutralization. `report.registerHooks`
+ * is what the resolver's own namespace import sees: if it is not 'undefined', the case proves nothing.
+ */
+const CHILD_SCRIPT_NO_REGISTER_HOOKS = `
+import { createRequire } from 'node:module';
+import * as nodeModule from 'node:module';
+import { syncBuiltinESMExports } from 'node:module';
+const cjsModule = createRequire(import.meta.url)('node:module');
+cjsModule.registerHooks = undefined;
+syncBuiltinESMExports();
+const { withAuthoringFallback } = await import(${JSON.stringify(RESOLVER_URL)});
+const [insideUrl, candidatesJson] = process.argv.slice(1);
+const candidates = JSON.parse(candidatesJson);
+const options = candidates ? { candidates } : {};
+const describeModule = (m) => ({ defineScaffold: typeof m.default?.defineScaffold === 'function' ? 'function' : m.default?.defineScaffold });
+const report = { registerHooks: typeof nodeModule.registerHooks };
+try {
+  report.inside = describeModule(await withAuthoringFallback(() => import(insideUrl), options));
+} catch (err) {
+  report.insideError = String(err && err.message);
+}
+console.log('REPORT:' + JSON.stringify(report));
+`;
+
+interface NoRegisterHooksReport extends ChildReport {
+  registerHooks?: string;
+}
+
+/** Fresh child per call: the `module.register` registration is once per process and cannot be undone. */
+async function loadInChildWithoutRegisterHooks(insideUrl: string, options: { candidates?: string[] } = {}): Promise<NoRegisterHooksReport> {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ['--import', 'tsx', '--input-type=module', '-e', CHILD_SCRIPT_NO_REGISTER_HOOKS, insideUrl, JSON.stringify(options.candidates ?? null)],
+    { cwd: REPO_ROOT, encoding: 'utf8' }
+  );
+  const line = stdout.split('\n').find((l) => l.startsWith('REPORT:'));
+  if (line === undefined) throw new Error(`child produced no report:\n${stdout}`);
+  return JSON.parse(line.slice('REPORT:'.length)) as NoRegisterHooksReport;
+}
+
 let root: string;
 
 beforeEach(async () => {
@@ -134,6 +177,62 @@ describe('withAuthoringFallback (real node child process)', () => {
     expect(report.inside).toEqual({ defineScaffold: 'function' });
     expect(report.outside).toBeUndefined();
     expect(report.outsideError).toMatch(/Cannot find package 'stackfold'/);
+  });
+});
+
+// Characterization of the `module.register` branch (Node 22.0-22.14 has no `registerHooks`; CI never runs it for
+// real). Each case runs in its own child because that branch registers once per process and cannot be undone
+// (it also pins the `candidates` of the first call for the rest of the process, harmless in production where they
+// are constants). This simulates the missing API; it does not prove a real Node 22.0-22.14.
+describe('withAuthoringFallback — module.register branch (child process, registerHooks neutralized)', () => {
+  it('resolves "stackfold/authoring" to the running package when the plugin directory cannot', async () => {
+    const url = await writePluginModule('reg-no-deps', AUTHORING_IMPORT);
+
+    const report = await loadInChildWithoutRegisterHooks(url);
+
+    expect(report.registerHooks).toBe('undefined');
+    expect(report.insideError).toBeUndefined();
+    expect(report.inside).toEqual({ defineScaffold: 'function' });
+  });
+
+  it('lets a local copy of stackfold win over the fallback', async () => {
+    const url = await writePluginModule('reg-local-copy', AUTHORING_IMPORT);
+    const localPackage = join(root, 'reg-local-copy', 'node_modules', 'stackfold');
+    await mkdir(localPackage, { recursive: true });
+    await writeFile(
+      join(localPackage, 'package.json'),
+      JSON.stringify({ name: 'stackfold', version: '0.0.0', type: 'module', exports: { './authoring': './authoring.js' } }),
+      'utf8'
+    );
+    await writeFile(join(localPackage, 'authoring.js'), "export const defineScaffold = 'local-copy';\n", 'utf8');
+
+    const report = await loadInChildWithoutRegisterHooks(url);
+
+    expect(report.registerHooks).toBe('undefined');
+    expect(report.insideError).toBeUndefined();
+    expect(report.inside).toEqual({ defineScaffold: 'local-copy' });
+  });
+
+  it('does not rescue any other missing package, also after the hook is registered', async () => {
+    const url = await writePluginModule('reg-other-missing', "import 'stackfold-nonexistent-package-xyz';\n");
+
+    const report = await loadInChildWithoutRegisterHooks(url);
+
+    expect(report.registerHooks).toBe('undefined');
+    expect(report.inside).toBeUndefined();
+    expect(report.insideError).toMatch(/stackfold-nonexistent-package-xyz/);
+  });
+
+  it('fails with a clear error when the running package has no authoring module to fall back to', async () => {
+    const url = await writePluginModule('reg-broken-install', AUTHORING_IMPORT);
+    const missing = pathToFileURL(join(root, 'does-not-exist', 'index.js')).href;
+
+    const report = await loadInChildWithoutRegisterHooks(url, { candidates: [missing] });
+
+    expect(report.registerHooks).toBe('undefined');
+    expect(report.inside).toBeUndefined();
+    expect(report.insideError).toMatch(/running stackfold has no authoring module/);
+    expect(report.insideError).toContain('does-not-exist');
   });
 });
 

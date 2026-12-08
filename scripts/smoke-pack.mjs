@@ -31,6 +31,12 @@
  * `HOME`/`USERPROFILE` are set explicitly, so the check does not depend on
  * inherited `npm_config_*` (HALL-018 is a separate, open item).
  *
+ * A fourth scenario, `npx`, runs `npx --yes --cache <tmp> --package=<tarball> --
+ * stackfold init plugin-scaffold <id> ...` from its own work directory (no
+ * `node_modules` above it) and requires exit 0 plus `scaffold.json`. It covers
+ * the one thing `npx` adds over `global`: its temporary `.bin` on PATH, which
+ * the `postInit` needs to find `stackfold`. It does not repeat `checkSynth`.
+ *
  * Run via `npm run smoke:pack`. Called from `ci.yml` on every push/PR and
  * from `release.yml` after `npm test` and before `Publish`.
  *
@@ -56,6 +62,7 @@ const SANDBOXES = [
 ];
 
 const GLOBAL_LABEL = 'global';
+const NPX_LABEL = 'npx';
 const FIXTURE_ID = 'smoke-synth-fixture';
 
 /** The `\\n` below must reach the fixture file as the two characters backslash + n. */
@@ -223,6 +230,55 @@ async function checkGlobalInstall({ label, tmpRoot, tarballPath, env }) {
   await checkSynth({ label, cwd: workDir, cli });
 }
 
+/**
+ * The `npx` path: runs `init plugin-scaffold` through `npx --package=<tarball>` from a work
+ * directory that cannot resolve `stackfold` by itself. What `npx` adds over `global` is that it puts its
+ * temporary `.bin` on PATH, which is what lets the `postInit` find the bare `stackfold`. `npx <path.tgz>` alone
+ * does not work (the `.tgz` is treated as an executable), so `--package` is required. The npm cache is explicit
+ * and inside `tmpRoot`: on Windows it lives under LOCALAPPDATA, not HOME, so isolating HOME is not enough.
+ */
+async function checkNpx({ label, tmpRoot, tarballPath, env }) {
+  const workDir = join(tmpRoot, 'npx-work');
+  const cacheDir = join(tmpRoot, 'npx-cache');
+  await mkdir(workDir);
+  await mkdir(cacheDir);
+  assertNoStackfoldAbove(label, workDir);
+
+  log(label, 'Running "init plugin-scaffold" through npx --package=<tarball> from a directory with no node_modules above it...');
+  const pluginId = 'smoke-npx-plugin';
+  const answers = {
+    pluginId,
+    displayName: 'Smoke Npx Plugin',
+    description: 'smoke:pack npx scenario',
+    author: 'smoke:pack',
+  };
+  const initResult = await runCaptured(
+    `${label}: npx stackfold init plugin-scaffold`,
+    'npx',
+    [
+      '--yes',
+      '--cache',
+      cacheDir,
+      `--package=${tarballPath}`,
+      '--',
+      'stackfold',
+      'init',
+      'plugin-scaffold',
+      pluginId,
+      '--no-open',
+      ...Object.entries(answers).flatMap(([key, value]) => ['--answer', `${key}=${value}`]),
+    ],
+    { cwd: workDir, env }
+  );
+  const scaffoldJsonPath = join(workDir, pluginId, 'scaffold.json');
+  if (!existsSync(scaffoldJsonPath)) {
+    throw new Error(
+      `[${label}] "npx stackfold init plugin-scaffold" exited 0 but did not write "${scaffoldJsonPath}".\n` +
+        `--- stdout ---\n${initResult.stdout}\n--- stderr ---\n${initResult.stderr}`
+    );
+  }
+}
+
 /** Installs the tarball into a fresh sandbox under `tmpRoot` and runs every check against that installation. */
 async function checkInstalled({ label, installFlags, expectScriptsSkipped, tmpRoot, tarballPath, env, expectedVersion, pluginIds }) {
   const sandboxDir = join(tmpRoot, `sandbox-${label}`);
@@ -314,9 +370,12 @@ async function main() {
 
     await checkGlobalInstall({ label: GLOBAL_LABEL, tmpRoot, tarballPath, env });
 
+    await checkNpx({ label: NPX_LABEL, tmpRoot, tarballPath, env });
+
     console.log(
       `\n✔ smoke:pack: the installed tarball starts, lists every built-in plugin and runs "scaffold synth" (sandboxes: ${SANDBOXES.map((s) => s.label).join(', ')}), ` +
-        `and a global install runs "init plugin-scaffold" and registers a plugin with validate closures (scenario: ${GLOBAL_LABEL}).`
+        `a global install runs "init plugin-scaffold" and registers a plugin with validate closures (scenario: ${GLOBAL_LABEL}), ` +
+        `and "npx --package=<tarball>" runs "init plugin-scaffold" (scenario: ${NPX_LABEL}). Four scenarios in total.`
     );
   } finally {
     await rm(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
