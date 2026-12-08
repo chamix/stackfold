@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -87,6 +88,30 @@ describe('plugin-scaffold — its own ScaffoldDefinition (ARCH-003 Decision 3)',
     const generatedPackageJson = blueprint.files.find((f) => f.path === 'package.json');
     expect(generatedPackageJson).toBeDefined();
     expect(JSON.parse(generatedPackageJson!.content.toString())).toMatchObject({ type: 'module' });
+  });
+
+  it('the generated package.json declares stackfold (caret range at the running version), vitest and a test script', () => {
+    const plugin = compileScaffold(definition as ScaffoldDefinition, new JsonLogicExpressionEvaluator());
+    const blueprint = plugin.buildBlueprint({
+      pluginId: 'my-cool-plugin',
+      displayName: 'My Cool Plugin',
+      description: 'Does cool things.',
+      author: 'Ada Lovelace',
+    });
+    const repoPackageJson = JSON.parse(
+      readFileSync(join(import.meta.dirname, '..', '..', 'package.json'), 'utf8')
+    ) as { version: string };
+
+    const generated = JSON.parse(blueprint.files.find((f) => f.path === 'package.json')!.content.toString()) as {
+      type: string;
+      devDependencies: Record<string, string>;
+      scripts: Record<string, string>;
+    };
+
+    expect(generated.type).toBe('module');
+    expect(generated.devDependencies.stackfold).toBe(`^${repoPackageJson.version}`);
+    expect(generated.devDependencies.vitest).toBeDefined();
+    expect(generated.scripts.test).toBe('vitest run');
   });
 
   it('declares no patchFile step anywhere (ARCH-003 Decision 3: nothing to patch for an external plugin)', () => {
@@ -221,6 +246,43 @@ describe('plugin-scaffold — postWrite directory/pluginId mismatch guard', () =
     await writeFile(join(cwd, 'my-cool-plugin', 'scaffold.ts'), '// stub\n', 'utf8');
 
     await expect(guard(makePorts(), answers)).resolves.toBeUndefined();
+  });
+});
+
+// `scaffold synth` is a requirement of a usable result, so it runs in
+// `postWrite` (which rolls back on failure) right after the guard; `postInit`
+// keeps only the informational "Next:" banner.
+describe('plugin-scaffold — hook stages', () => {
+  const hooks = () => compileScaffold(definition as ScaffoldDefinition, new JsonLogicExpressionEvaluator()).hooks;
+
+  it('postWrite is [guard, synth] and postInit is [banner] with no synth', async () => {
+    const h = hooks();
+    expect(h?.postWrite).toHaveLength(2);
+    expect(h?.postInit).toHaveLength(1);
+
+    const answers = { pluginId: 'my-cool-plugin', displayName: 'X', description: 'Y', author: 'Z' };
+    const calls = async (handlers: NonNullable<typeof h>['postWrite']) => {
+      const recorded: Array<{ command: string; args: string[] }> = [];
+      const ports = {
+        processRunner: {
+          run: async (command: string, args: string[]) => {
+            recorded.push({ command, args });
+          },
+        },
+      } as unknown as HookPorts;
+      for (const handler of handlers ?? []) await handler(ports, answers);
+      return recorded;
+    };
+
+    const writeCalls = await calls(h?.postWrite);
+    expect(writeCalls[0]!.command).toBe('node');
+    expect(writeCalls[1]).toEqual({ command: 'stackfold', args: ['scaffold', 'synth', 'my-cool-plugin'] });
+
+    const initCalls = await calls(h?.postInit);
+    expect(initCalls).toHaveLength(1);
+    expect(initCalls[0]!.command).toBe('node');
+    expect(JSON.stringify(initCalls)).not.toContain('synth');
+    expect(JSON.stringify(initCalls)).toContain('Next: stackfold plugin register my-cool-plugin/scaffold.json');
   });
 });
 

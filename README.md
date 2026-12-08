@@ -182,7 +182,8 @@ already written some files, it rolls those files back by default — only
 the files this run itself wrote, removed in reverse order, with any empty
 directories left behind pruned (the target directory itself is never
 removed). Pass `--keep-on-failure` to leave the partial files in place
-instead, e.g. while debugging a plugin's own `postWrite` hook.
+instead, e.g. while debugging a plugin's own `postWrite` hook. A rollback
+is reported as `Rolled back N file(s)`.
 
 It also runs **non-interactively**, for scripts and CI:
 
@@ -365,6 +366,16 @@ checkout](#authoring-a-plugin-without-a-repo-checkout) below) plus
 sibling `.hbs` templates and its own `package.json`, synthesizes its
 canonical `scaffold.json` via a real `stackfold scaffold synth` call, and
 prints the exact `stackfold plugin register` command to run next.
+
+The synth step runs while `init` is still writing. If it fails, `init`
+rolls back the files it wrote and keeps the (empty) target directory;
+`--keep-on-failure` keeps the files instead.
+
+The generated `package.json` declares `stackfold` (a caret range at the
+version of the `stackfold` that generated it) and `vitest` as
+`devDependencies`, plus an `npm test` script (`vitest run`). After `npm
+install` in the plugin folder, `npm test` runs the generated test, and
+the plugin imports `stackfold/authoring` from its own installed copy.
 
 If you're extending *stackfold itself* — adding a new built-in plugin to
 this repo's own source tree — use `plugin-builder` instead:

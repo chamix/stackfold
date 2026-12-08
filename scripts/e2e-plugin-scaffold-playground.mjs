@@ -22,10 +22,13 @@
  *      working directory inside the sandbox.
  *   4. Confirm the generated `scaffold.ts`'s `import ... from
  *      'stackfold/authoring'` really resolves against the installed
- *      package (step 3's own `postInit` hook already runs `stackfold
+ *      package (step 3's own `postWrite` hook already runs `stackfold
  *      scaffold synth <pluginId>`, which loads and executes that import;
  *      this script also re-runs `scaffold synth` explicitly afterward as
  *      an idempotency check).
+ *      Also installs the tarball and the declared `vitest` inside the
+ *      plugin folder itself and runs `npm test` there (the generated
+ *      package.json declares both and a `test` script).
  *   5. `stackfold plugin register <pluginId>/scaffold.json --project`.
  *   6. `stackfold init <pluginId> <output dir>` — the newly registered
  *      plugin actually scaffolds a real project.
@@ -126,7 +129,7 @@ async function main() {
   const scaffoldJsonPath = join(pluginDir, 'scaffold.json');
 
   log('4/6', "Confirming the generated scaffold.ts's import from 'stackfold/authoring' really resolved...");
-  // plugin-scaffold's own postInit hook already ran `scaffold synth` as
+  // plugin-scaffold's own postWrite hook already ran `scaffold synth` as
   // part of step 3 above — if `import ... from 'stackfold/authoring'`
   // inside the generated scaffold.ts had failed to resolve, that hook
   // (and therefore the whole `init` command) would already have failed
@@ -142,6 +145,19 @@ async function main() {
     cwd: sandboxWorkDir,
     env,
   });
+
+  log('4b/6', 'Installing the tarball and the declared vitest inside the plugin folder, then running its generated test...');
+  const declaredVitest = JSON.parse(await readFile(join(pluginDir, 'package.json'), 'utf8')).devDependencies?.vitest;
+  if (typeof declaredVitest !== 'string') {
+    throw new Error('expected the generated package.json to declare devDependencies.vitest');
+  }
+  // Installed in the plugin folder (never relying on an ancestor node_modules). The tarball replaces the declared
+  // stackfold range on purpose: the packed version is not in the registry yet.
+  await run('npm install (plugin folder)', 'npm', ['install', '--save-dev', tarballPath, `vitest@${declaredVitest}`, '--no-audit', '--no-fund'], {
+    cwd: pluginDir,
+    env,
+  });
+  await run('npm test (plugin folder)', 'npm', ['test'], { cwd: pluginDir, env });
 
   log('5/6', `Registering ${PLUGIN_ID} at the project level...`);
   await run('plugin register', 'stackfold', ['plugin', 'register', join(PLUGIN_ID, 'scaffold.json'), '--project'], {

@@ -23,9 +23,12 @@
  * `npm install -g <tarball> --prefix <tmp>` and drives the installed bin
  * from a work directory with no `node_modules` in any ancestor, which is
  * what a global or `npx` user has: `init plugin-scaffold <id>` (whose
- * `postInit` runs `stackfold scaffold synth` via PATH) must exit 0 and
+ * `postWrite` runs `stackfold scaffold synth` via PATH) must exit 0 and
  * leave `scaffold.json`, then a fixture with a `validate` closure is
- * synthesized, its `scaffold.js` registered and `list` must show it. This
+ * synthesized, its `scaffold.js` registered and `list` must show it. The generated
+ * `package.json` is also read and must declare `devDependencies.stackfold` as
+ * `^<packed version>`, `devDependencies.vitest` and `scripts.test` (declaration
+ * only, nothing is installed). This
  * is the case where `stackfold/authoring` cannot resolve from the plugin's
  * own directory and must resolve against the running CLI. The prefix and
  * `HOME`/`USERPROFILE` are set explicitly, so the check does not depend on
@@ -176,7 +179,7 @@ function assertNoStackfoldAbove(label, dir) {
  * HALL-017: installs the tarball globally (`--prefix`) and runs the authoring
  * loop from a work directory that cannot resolve `stackfold` by itself.
  */
-async function checkGlobalInstall({ label, tmpRoot, tarballPath, env }) {
+async function checkGlobalInstall({ label, tmpRoot, tarballPath, env, expectedVersion }) {
   const prefixDir = join(tmpRoot, 'global-prefix');
   const workDir = join(tmpRoot, 'global-work');
   await mkdir(prefixDir);
@@ -223,6 +226,23 @@ async function checkGlobalInstall({ label, tmpRoot, tarballPath, env }) {
     throw new Error(
       `[${label}] "init plugin-scaffold" exited 0 but did not write "${scaffoldJsonPath}".\n` +
         `--- stdout ---\n${initResult.stdout}\n--- stderr ---\n${initResult.stderr}`
+    );
+  }
+
+  // The generated package.json must declare what the generated files import: `stackfold` at a caret range of the
+  // packed version (declaration only: nothing is installed, the new version may not be in the registry yet),
+  // `vitest`, and a `test` script.
+  const generatedPackageJson = JSON.parse(await readFile(join(workDir, pluginId, 'package.json'), 'utf8'));
+  const declaredStackfold = generatedPackageJson.devDependencies?.stackfold;
+  if (
+    declaredStackfold !== `^${expectedVersion}` ||
+    typeof generatedPackageJson.devDependencies?.vitest !== 'string' ||
+    typeof generatedPackageJson.scripts?.test !== 'string'
+  ) {
+    throw new Error(
+      `[${label}] the generated package.json must declare devDependencies.stackfold === "^${expectedVersion}", ` +
+        `devDependencies.vitest and scripts.test, got:
+${JSON.stringify(generatedPackageJson, null, 2)}`
     );
   }
 
@@ -368,7 +388,7 @@ async function main() {
       await checkInstalled({ ...sandbox, tmpRoot, tarballPath, env, expectedVersion, pluginIds });
     }
 
-    await checkGlobalInstall({ label: GLOBAL_LABEL, tmpRoot, tarballPath, env });
+    await checkGlobalInstall({ label: GLOBAL_LABEL, tmpRoot, tarballPath, env, expectedVersion });
 
     await checkNpx({ label: NPX_LABEL, tmpRoot, tarballPath, env });
 
