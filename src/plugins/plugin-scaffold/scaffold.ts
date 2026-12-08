@@ -43,20 +43,29 @@
  * `postWrite` is the earliest stage at which the mismatch *is* observable:
  * once files are written, the just-written `scaffold.ts` really is at
  * `<real cwd>/<directory argument>/scaffold.ts`, so checking for it at
- * `<real cwd>/<pluginId>/scaffold.ts` — the exact path `postInit`'s synth
- * step below is about to assume — tells the two cases apart. Implemented
+ * `<real cwd>/<pluginId>/scaffold.ts` — the exact path the synth
+ * step that follows it is about to assume — tells the two cases apart. Implemented
  * as a tiny `node -e` check via the same `runHookCommand` vocabulary
  * `postInit` already uses (never a new `core/authoring.ts` action — out of
  * this task's scope), so a mismatch fails with a clear, actionable message
  * instead of the synth step's confusing "Cannot find module" error.
  *
- * `postInit` hook order: (1) `runHookCommand` → `stackfold scaffold synth
- * <pluginId>` against the real invoking process's cwd — safe to resolve
- * correctly from anywhere now that ARCH-003 Decision 1 anchors `synth()`'s
- * output path to the compiled `scaffold.ts`'s own directory, never
- * `process.cwd()`; (2) a second `runHookCommand` that merely prints the
- * exact `stackfold plugin register <pluginId>/scaffold.json` command for
- * the author to run next.
+ * `postWrite` hook order: (1) the guard above; (2) `runHookCommand` →
+ * `stackfold scaffold synth <pluginId>` against the real invoking process's
+ * cwd — safe to resolve correctly from anywhere now that ARCH-003
+ * Decision 1 anchors `synth()`'s output path to the compiled `scaffold.ts`'s
+ * own directory, never `process.cwd()`. The synth step lives in `postWrite`
+ * (not `postInit`) because a plugin without its `scaffold.json` is not a
+ * usable result: `postWrite` is the stage the orchestrator rolls back, so a
+ * failing synth leaves no half-made plugin (the target directory itself is
+ * kept; `--keep-on-failure` keeps the files). `postInit` has no rollback and
+ * keeps only a `runHookCommand` that prints the exact `stackfold plugin
+ * register <pluginId>/scaffold.json` command for the author to run next.
+ *
+ * The generated `package.json` declares `stackfold` (a caret range at the
+ * version of the running package, read once from its own `package.json`
+ * relative to this module, never `process.cwd()`) and `vitest`, because the
+ * generated `scaffold.ts` and `scaffold.test.ts` import both.
  *
  * The 4 questions and their constraints are identical to `plugin-builder`'s
  * own (same reused, hoisted `QuestionConstraints` constants — SYNTH-002 D5,
@@ -67,6 +76,8 @@
  * own; its generated end-user plugin's `scaffold.json` is a different file
  * entirely, written per-registration).
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { defineScaffold, step } from '../../authoring/builder.js';
 import { loadTemplate } from '../../authoring/templateLoader.js';
 import {
@@ -98,7 +109,20 @@ export const DEFAULT_AUTHOR = '';
 const README_TEMPLATE = loadTemplate(import.meta.dirname, 'templates/readme.md.hbs');
 const SCAFFOLD_TS_TEMPLATE = loadTemplate(import.meta.dirname, 'templates/scaffold.ts.hbs');
 const SCAFFOLD_TEST_TS_TEMPLATE = loadTemplate(import.meta.dirname, 'templates/scaffold.test.ts.hbs');
-const PACKAGE_JSON_TEMPLATE = loadTemplate(import.meta.dirname, 'templates/package.json.hbs');
+
+/**
+ * Caret range at the version of the running `stackfold` package. This module
+ * sits at `<root>/{src,dist}/plugins/plugin-scaffold`, so `<root>/package.json`
+ * is three levels up in both layouts (repo checkout and installed tarball).
+ */
+const STACKFOLD_RANGE_TOKEN = '__STACKFOLD_RANGE__';
+const STACKFOLD_RANGE = `^${
+  (JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', '..', 'package.json'), 'utf8')) as { version: string }).version
+}`;
+const PACKAGE_JSON_TEMPLATE = loadTemplate(import.meta.dirname, 'templates/package.json.hbs').replaceAll(
+  STACKFOLD_RANGE_TOKEN,
+  STACKFOLD_RANGE
+);
 
 export default defineScaffold({
   id: 'plugin-scaffold',
@@ -192,21 +216,22 @@ export default defineScaffold({
           },
         ],
       }),
-    ],
-    postInit: [
-      // (1) Synth the just-written scaffold.ts into its canonical
+      // (2) Synth the just-written scaffold.ts into its canonical
       // scaffold.json — against the real cwd of the invoking process
       // (never targetDir, see this module's header comment), via the
       // bare installed `stackfold` binary (PATH/npx resolution), never
       // `npx tsx src/cli/index.ts` (that invocation style is
       // plugin-builder's self-extension-only mechanism). Safe now that
       // ARCH-003 Decision 1 makes synth()'s output path correct for an
-      // arbitrary outDir.
+      // arbitrary outDir. Kept after the guard (index 0) and in `postWrite`
+      // so a failure rolls the written files back.
       step('runHookCommand', {
         command: 'stackfold',
         args: ['scaffold', 'synth', { var: 'pluginId' }],
       }),
-      // (2) No file to patch — print the exact next command instead.
+    ],
+    postInit: [
+      // No file to patch — print the exact next command instead.
       step('runHookCommand', {
         command: 'node',
         args: [

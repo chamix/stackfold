@@ -4,9 +4,10 @@ import definition from './scaffold.js';
 // Deliberately does not import `compileScaffold()`/`JsonLogicExpressionEvaluator`
 // from `stackfold` itself (ARCH-003 Decision 2) — neither is part of the
 // published `"stackfold/authoring"` surface, so this generated test sticks
-// to a plain shape check an external author can run with nothing beyond
-// `vitest` installed locally, instead of reaching into stackfold's own
-// internals.
+// to a plain shape check instead of reaching into stackfold's own
+// internals. It still needs `stackfold` (`./scaffold.js` imports
+// `stackfold/authoring`) and `vitest` installed locally; both are declared
+// in this plugin's `package.json`, so `npm install && npm test` runs it.
 describe('{{pluginId}} — generated ScaffoldDefinition', () => {
   it('exports a ScaffoldDefinition-shaped object with the expected id', async () => {
     const resolved =
