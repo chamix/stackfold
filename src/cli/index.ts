@@ -3,7 +3,8 @@
  * CLI composition root — the only layer that instantiates concrete infra/
  * adapters and plugins and wires them into core/ (Inward Dependency Rule).
  */
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
+import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -107,6 +108,13 @@ program
   .name('stackfold')
   .description('Stack-agnostic scaffolding CLI with a plugin-based generator system.')
   .version(version);
+
+// commander 15 accepts one short flag per option, so the `-v` alias is a second
+// option that reuses the built-in version handler. `-v` is therefore reserved
+// at the root: a future subcommand `-v` would need `enablePositionalOptions()`.
+program.addOption(new Option('-v', 'output the version number (same as -V)'));
+// commander's typings expose `on` but not `emit`; Command extends EventEmitter at runtime.
+program.on('option:v', () => (program as unknown as EventEmitter).emit('option:version'));
 
 registerInitCommand(program, {
   registry,
