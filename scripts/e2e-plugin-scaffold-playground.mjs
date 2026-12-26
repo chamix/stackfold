@@ -43,7 +43,7 @@
  *   npm run e2e:plugin-scaffold
  */
 import { execa } from 'execa';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -167,7 +167,11 @@ async function main() {
 
   log('6/6', `Using the newly registered plugin: "stackfold init ${PLUGIN_ID} <output dir>"...`);
   const generatedProjectDir = join(sandboxWorkDir, 'generated-from-new-plugin');
-  await run('init <new-id>', 'stackfold', ['init', PLUGIN_ID, generatedProjectDir, '--no-open'], {
+  // Without a terminal, `init` refuses to ask questions unless answers are given. An empty answers object accepts every
+  // default, so this step behaves the same with and without a TTY (a zero-byte file would be rejected).
+  const answersPath = join(sandboxWorkDir, 'answers.json');
+  await writeFile(answersPath, '{}', 'utf8');
+  await run('init <new-id>', 'stackfold', ['init', PLUGIN_ID, generatedProjectDir, '--no-open', '--config', answersPath], {
     cwd: sandboxWorkDir,
     env,
   });

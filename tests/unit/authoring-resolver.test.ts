@@ -121,7 +121,7 @@ async function writePluginModule(name: string, source: string): Promise<string> 
 
 const AUTHORING_IMPORT = "import * as authoring from 'stackfold/authoring';\nexport default authoring;\n";
 
-describe('withAuthoringFallback (real node child process)', () => {
+describe('withAuthoringFallback (real node child process)', { timeout: 30_000 }, () => {
   it('resolves "stackfold/authoring" to the running package when the plugin directory cannot', async () => {
     const url = await writePluginModule('no-deps', AUTHORING_IMPORT);
 
@@ -184,7 +184,7 @@ describe('withAuthoringFallback (real node child process)', () => {
 // real). Each case runs in its own child because that branch registers once per process and cannot be undone
 // (it also pins the `candidates` of the first call for the rest of the process, harmless in production where they
 // are constants). This simulates the missing API; it does not prove a real Node 22.0-22.14.
-describe('withAuthoringFallback — module.register branch (child process, registerHooks neutralized)', () => {
+describe('withAuthoringFallback — module.register branch (child process, registerHooks neutralized)', { timeout: 30_000 }, () => {
   it('resolves "stackfold/authoring" to the running package when the plugin directory cannot', async () => {
     const url = await writePluginModule('reg-no-deps', AUTHORING_IMPORT);
 

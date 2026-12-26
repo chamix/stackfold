@@ -408,5 +408,5 @@ describe('realImportSource — scaffold-module (HALL-017, real import, no double
     } finally {
       await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
-  });
+  }, 30_000);
 });
