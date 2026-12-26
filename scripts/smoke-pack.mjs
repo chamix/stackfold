@@ -30,9 +30,8 @@
  * `^<packed version>`, `devDependencies.vitest` and `scripts.test` (declaration
  * only, nothing is installed). This
  * is the case where `stackfold/authoring` cannot resolve from the plugin's
- * own directory and must resolve against the running CLI. The prefix and
- * `HOME`/`USERPROFILE` are set explicitly, so the check does not depend on
- * inherited `npm_config_*` (HALL-018 is a separate, open item).
+ * own directory and must resolve against the running CLI. The prefix is set
+ * explicitly.
  *
  * A fourth scenario, `npx`, runs `npx --yes --cache <tmp> --package=<tarball> --
  * stackfold init plugin-scaffold <id> ...` from its own work directory (no
@@ -44,16 +43,22 @@
  * from `release.yml` after `npm test` and before `Publish`.
  *
  * Isolation rules (`.claude/project/testing.md`): a fresh per-run temp
- * root, `HOME`/`USERPROFILE` pointed at it so no real user-level npm
- * state leaks in, paths normalized with `fs.realpathSync.native`, no
- * symlinks/junctions, cleanup via `fs.rm(..., { recursive: true, force:
- * true, maxRetries: 10, retryDelay: 100 })`.
+ * root, `HOME`/`USERPROFILE` and npm's user and global config files pointed
+ * at it, a `package.json` in it so npm does not take an ancestor's `.npmrc`
+ * as project config, inherited `npm_config_*` dropped except the network
+ * and cache settings (a registry that needs a token from the operator's
+ * `.npmrc` therefore does not work here). Before packing, the real npm must
+ * report those user and global config files and `ignore-scripts=false`.
+ * Also: paths normalized with
+ * `fs.realpathSync.native`, no symlinks/junctions, cleanup via
+ * `fs.rm(..., { recursive: true, force: true, maxRetries: 10, retryDelay:
+ * 100 })`.
  */
 import { execa } from 'execa';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join, parse } from 'node:path';
+import { delimiter, dirname, join, parse, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -84,11 +89,14 @@ function log(step, message) {
   console.log(`\n[${step}] ${message}`);
 }
 
+/** execa merges `process.env` under `env` by default, which would bring back every variable `isolatedEnv` drops. */
+const EXACT_ENV = { extendEnv: false };
+
 /** Streams the child's output live and throws loudly (with full context, raw output included) on a non-zero exit. */
 async function run(label, command, args, options) {
   console.log(`\n$ ${command} ${args.join(' ')}\n  (cwd: ${options.cwd})\n`);
   try {
-    return await execa(command, args, { stdio: 'inherit', ...options });
+    return await execa(command, args, { stdio: 'inherit', ...EXACT_ENV, ...options });
   } catch (err) {
     throw new Error(`[${label}] "${command} ${args.join(' ')}" failed:\n${err instanceof Error ? err.message : err}`);
   }
@@ -98,7 +106,7 @@ async function run(label, command, args, options) {
 async function runCaptured(label, command, args, options) {
   console.log(`\n$ ${command} ${args.join(' ')}\n  (cwd: ${options.cwd})\n`);
   try {
-    const result = await execa(command, args, options);
+    const result = await execa(command, args, { ...EXACT_ENV, ...options });
     console.log(result.stdout);
     return result;
   } catch (err) {
@@ -108,6 +116,51 @@ async function runCaptured(label, command, args, options) {
       `[${label}] "${command} ${args.join(' ')}" failed.\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`
     );
   }
+}
+
+/** The operator's npm settings the children keep: what is needed to reach the network, nothing that changes what npm installs or runs. */
+const KEPT_NPM_CONFIG = new Set(['registry', 'proxy', 'https_proxy', 'noproxy', 'cafile', 'cache']);
+
+/**
+ * Environment for every child process. Changing HOME is not enough: `npm run` exports `npm_config_*` variables (the
+ * config file paths and already-resolved values such as `ignore_scripts`), and those win over any file. They are all
+ * dropped, whatever their case, except KEPT_NPM_CONFIG. The plain `HTTP_PROXY`/`HTTPS_PROXY` variables are untouched.
+ */
+function isolatedEnv({ homeDir, userconfig, globalconfig }) {
+  const inherited = Object.entries(process.env).filter(([key]) => {
+    const setting = /^npm_config_(.*)$/i.exec(key)?.[1];
+    // npm accepts both spellings of a setting: `https_proxy` and `https-proxy`.
+    return setting === undefined || KEPT_NPM_CONFIG.has(setting.toLowerCase().replaceAll('-', '_'));
+  });
+  return {
+    ...Object.fromEntries(inherited),
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    npm_config_userconfig: userconfig,
+    npm_config_globalconfig: globalconfig,
+  };
+}
+
+/**
+ * Premise of the whole run: with `env`, npm reads the run's own (absent) user and global config files and does not
+ * skip install scripts. Asks the real npm, so a leak through any inherited setting fails here instead of ending green.
+ */
+async function assertNpmConfigIsolated({ cwd, env, userconfig, globalconfig }) {
+  const { stdout } = await runCaptured('npm config', 'npm', ['config', 'get', 'userconfig', 'globalconfig', 'ignore-scripts'], { cwd, env });
+  // One `key=value` line per requested key.
+  const actual = Object.fromEntries(
+    stdout.split(/\r?\n/).filter((line) => line.includes('=')).map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])
+  );
+  // `relative` compares case-insensitively and ignores the separator style on Windows.
+  const isSamePath = (value, expected) => Boolean(value) && relative(expected, value) === '';
+  const problems = [];
+  if (!isSamePath(actual.userconfig, userconfig)) problems.push(`userconfig is "${actual.userconfig}", expected "${userconfig}"`);
+  if (!isSamePath(actual.globalconfig, globalconfig)) problems.push(`globalconfig is "${actual.globalconfig}", expected "${globalconfig}"`);
+  if (actual['ignore-scripts'] !== 'false') problems.push(`ignore-scripts is "${actual['ignore-scripts']}", expected "false"`);
+  if (problems.length > 0) {
+    throw new Error(`premise broken: npm is not isolated from the operator's configuration:\n  - ${problems.join('\n  - ')}`);
+  }
+  console.log("\n[npm config] premise holds: npm uses this run's own user and global config files and does not skip install scripts.");
 }
 
 /**
@@ -371,11 +424,19 @@ async function main() {
   await mkdir(homeDir, { recursive: true });
   await mkdir(packDestination, { recursive: true });
 
-  // Isolates user-level npm state (config, cache lookups) so this run
-  // never depends on — or mutates — the real operator's home directory.
-  const env = { ...process.env, HOME: homeDir, USERPROFILE: homeDir };
+  // npm also reads the `.npmrc` of the nearest ancestor holding a `package.json` or `node_modules`, and on Windows the
+  // temp dir is below the operator's home. This makes the temp root that ancestor for every directory of the run.
+  await writeFile(join(tmpRoot, 'package.json'), '{"private":true}', 'utf8');
+
+  // Neither file exists: npm treats a missing config file as empty.
+  const userconfig = join(homeDir, '.npmrc');
+  const globalconfig = join(tmpRoot, 'global-npmrc');
+  const env = isolatedEnv({ homeDir, userconfig, globalconfig });
 
   try {
+    log('npm config', "Checking that npm is isolated from the operator's configuration...");
+    await assertNpmConfigIsolated({ cwd: tmpRoot, env, userconfig, globalconfig });
+
     log('pack', 'Packing this repo into a real tarball (no network, no doubles)...');
     await run('npm pack', 'npm', ['pack', '--pack-destination', packDestination], { cwd: REPO_ROOT, env });
     const tarballs = (await readdir(packDestination)).filter((name) => name.endsWith('.tgz'));

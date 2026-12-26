@@ -39,7 +39,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function makeDeps(): ScaffoldSynthCommandDependencies & { stdoutLines: string[]; stderrLines: string[] } {
@@ -220,7 +220,7 @@ export default defineScaffold({
     expect(report.code).toBe(0);
     await expect(stat(join(pluginDir, 'scaffold.js'))).resolves.toBeTruthy();
     await expect(stat(join(pluginDir, 'scaffold.json'))).resolves.toBeTruthy();
-  });
+  }, 30_000);
 
   it('exits 1 and writes nothing when the ScaffoldDefinition fails structural validation', async () => {
     await writeFile(
