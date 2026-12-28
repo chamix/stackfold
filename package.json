@@ -80,6 +80,7 @@
     "stackfold": "dist/cli/index.js"
   },
   "exports": {
-    "./authoring": "./dist/authoring/index.js"
+    "./authoring": "./dist/authoring/index.js",
+    "./fragments": "./dist/authoring/fragments/index.js"
   }
 }

@@ -7,8 +7,9 @@
  * and assembled in a single composition root.
  *
  * Four questions (`projectName`, `description`, `binName`, `author`) and 18
- * templates. The file tree is the same for every set of answers: there are no
- * toggles, so there is nothing to combine and nothing to leak between options.
+ * files: 17 from sibling templates, plus `tsconfig.json` from the official
+ * fragment catalog. The file tree is the same for every set of answers: there are
+ * no toggles, so there is nothing to combine and nothing to leak between options.
  *
  * Design notes:
  * - Validation is declarative (`constraints`), so this definition has no
@@ -35,6 +36,8 @@
  * `scaffold.ts` in this repo; no additional mitigation is needed here.
  */
 import { defineScaffold, file } from '../../authoring/builder.js';
+import { mountFragment } from '../../authoring/fragment.js';
+import { tsconfigNodeFragment } from '../../authoring/fragments/index.js';
 import { loadTemplate } from '../../authoring/templateLoader.js';
 import type { QuestionConstraints } from '../../core/types.js';
 import { authorConstraints, descriptionConstraints } from '../../core/validation.js';
@@ -78,7 +81,6 @@ const binNameConstraints: QuestionConstraints = {
 // ---------------------------------------------------------------------------
 
 const PACKAGE_JSON_TEMPLATE = loadTemplate(dir, 'templates/package.json.hbs');
-const TSCONFIG_JSON_TEMPLATE = loadTemplate(dir, 'templates/tsconfig.json.hbs');
 const VITEST_CONFIG_TEMPLATE = loadTemplate(dir, 'templates/vitest.config.ts.hbs');
 const GITIGNORE_TEMPLATE = loadTemplate(dir, 'templates/.gitignore.hbs');
 const README_TEMPLATE = loadTemplate(dir, 'templates/README.md.hbs');
@@ -98,6 +100,8 @@ const TEST_INTEGRATION_CLI_TEMPLATE = loadTemplate(dir, 'templates/tests/integra
 
 /** Answers that reach a JSON string position in `package.json`. */
 const PACKAGE_JSON_ESCAPE_KEYS = ['projectName', 'binName', 'description', 'author'];
+
+const tsconfig = mountFragment(tsconfigNodeFragment, { target: 'ES2023', sourceMap: true }, { namespace: 'nodeCliTsconfig' });
 
 export default defineScaffold({
   id: 'node-cli-stackfold',
@@ -146,7 +150,7 @@ export default defineScaffold({
 
   steps: [
     file('package.json', PACKAGE_JSON_TEMPLATE, { jsonEscapeKeys: PACKAGE_JSON_ESCAPE_KEYS }),
-    file('tsconfig.json', TSCONFIG_JSON_TEMPLATE),
+    ...tsconfig.steps,
     file('vitest.config.ts', VITEST_CONFIG_TEMPLATE),
     file('.gitignore', GITIGNORE_TEMPLATE),
     file('README.md', README_TEMPLATE),
