@@ -3,8 +3,9 @@
  * HTTP microservice (`node:http` only).
  *
  * Six questions (`projectName`, `description`, `port`, and the optional
- * `cors`, `docker` and `exampleResource`) and 27 templates, gated by `when`
- * on the three booleans.
+ * `cors`, `docker` and `exampleResource`) and 27 files, gated by `when` on the
+ * three booleans: 25 from sibling templates, plus `tsconfig.json` and
+ * `vitest.config.ts` from the official fragment catalog.
  *
  * Design notes:
  * - Validation of `projectName`/`description`/`port` is declarative
@@ -28,6 +29,8 @@
  * `scaffold.ts` in this repo; no additional mitigation is needed here.
  */
 import { defineScaffold, file } from '../../authoring/builder.js';
+import { mountFragment } from '../../authoring/fragment.js';
+import { tsconfigNodeFragment, vitestNodeFragment } from '../../authoring/fragments/index.js';
 import { loadTemplate } from '../../authoring/templateLoader.js';
 import type { QuestionConstraints } from '../../core/types.js';
 
@@ -81,9 +84,7 @@ const portConstraints: QuestionConstraints = {
 // ---------------------------------------------------------------------------
 
 const PACKAGE_JSON_TEMPLATE = loadTemplate(dir, 'templates/package.json.hbs');
-const TSCONFIG_JSON_TEMPLATE = loadTemplate(dir, 'templates/tsconfig.json.hbs');
 const TSCONFIG_TEST_JSON_TEMPLATE = loadTemplate(dir, 'templates/tsconfig.test.json.hbs');
-const VITEST_CONFIG_TEMPLATE = loadTemplate(dir, 'templates/vitest.config.ts.hbs');
 const GITIGNORE_TEMPLATE = loadTemplate(dir, 'templates/.gitignore.hbs');
 const README_TEMPLATE = loadTemplate(dir, 'templates/README.md.hbs');
 const SRC_INDEX_TEMPLATE = loadTemplate(dir, 'templates/src/index.ts.hbs');
@@ -114,6 +115,13 @@ const TEST_ITEMS_TEMPLATE = loadTemplate(dir, 'templates/test/items.test.ts.hbs'
 const WHEN_CORS = on('cors');
 const WHEN_DOCKER = on('docker');
 const WHEN_EXAMPLE_RESOURCE = on('exampleResource');
+
+const tsconfig = mountFragment(
+  tsconfigNodeFragment,
+  { target: 'ES2022', include: ['src'], noUncheckedIndexedAccess: false },
+  { namespace: 'httpApiTsconfig' }
+);
+const vitest = mountFragment(vitestNodeFragment, { include: ['test/**/*.test.ts'] }, { namespace: 'httpApiVitest' });
 
 export default defineScaffold({
   id: 'node-http-api-stackfold',
@@ -158,9 +166,9 @@ export default defineScaffold({
   steps: [
     // Always generated.
     file('package.json', PACKAGE_JSON_TEMPLATE, { jsonEscapeKeys: ['projectName', 'description'] }),
-    file('tsconfig.json', TSCONFIG_JSON_TEMPLATE),
+    ...tsconfig.steps,
     file('tsconfig.test.json', TSCONFIG_TEST_JSON_TEMPLATE),
-    file('vitest.config.ts', VITEST_CONFIG_TEMPLATE),
+    ...vitest.steps,
     file('.gitignore', GITIGNORE_TEMPLATE),
     file('README.md', README_TEMPLATE),
     file('src/index.ts', SRC_INDEX_TEMPLATE),

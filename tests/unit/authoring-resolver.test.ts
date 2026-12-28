@@ -25,8 +25,9 @@ const CHILD_SCRIPT = `
 import { withAuthoringFallback } from ${JSON.stringify(RESOLVER_URL)};
 const [insideUrl, candidatesJson, outsideUrl] = process.argv.slice(1);
 const candidates = JSON.parse(candidatesJson);
-const options = candidates ? { candidates } : {};
-const describeModule = (m) => ({ defineScaffold: typeof m.default?.defineScaffold === 'function' ? 'function' : m.default?.defineScaffold });
+const options = Array.isArray(candidates) ? { candidates } : candidates ?? {};
+const typeOrValue = (v) => (typeof v === 'function' ? 'function' : v);
+const describeModule = (m) => ({ defineScaffold: typeOrValue(m.default?.defineScaffold), licenseFragment: typeOrValue(m.default?.licenseFragment) });
 const report = { };
 try {
   report.inside = describeModule(await withAuthoringFallback(() => import(insideUrl), options));
@@ -46,10 +47,15 @@ interface ChildReport {
   outsideError?: string;
 }
 
-async function loadInChild(insideUrl: string, options: { candidates?: string[]; outsideUrl?: string } = {}): Promise<ChildReport> {
+/** The child reads an array as `candidates` and an object as the whole options argument. */
+function candidatesArgument({ candidates, fragmentsCandidates }: { candidates?: string[]; fragmentsCandidates?: string[] }): string {
+  return JSON.stringify(fragmentsCandidates ? { fragmentsCandidates } : (candidates ?? null));
+}
+
+async function loadInChild(insideUrl: string, options: { candidates?: string[]; fragmentsCandidates?: string[]; outsideUrl?: string } = {}): Promise<ChildReport> {
   const { stdout } = await execFileAsync(
     process.execPath,
-    ['--import', 'tsx', '--input-type=module', '-e', CHILD_SCRIPT, insideUrl, JSON.stringify(options.candidates ?? null), ...(options.outsideUrl ? [options.outsideUrl] : [])],
+    ['--import', 'tsx', '--input-type=module', '-e', CHILD_SCRIPT, insideUrl, candidatesArgument(options), ...(options.outsideUrl ? [options.outsideUrl] : [])],
     { cwd: REPO_ROOT, encoding: 'utf8' }
   );
   const line = stdout.split('\n').find((l) => l.startsWith('REPORT:'));
@@ -73,8 +79,9 @@ syncBuiltinESMExports();
 const { withAuthoringFallback } = await import(${JSON.stringify(RESOLVER_URL)});
 const [insideUrl, candidatesJson] = process.argv.slice(1);
 const candidates = JSON.parse(candidatesJson);
-const options = candidates ? { candidates } : {};
-const describeModule = (m) => ({ defineScaffold: typeof m.default?.defineScaffold === 'function' ? 'function' : m.default?.defineScaffold });
+const options = Array.isArray(candidates) ? { candidates } : candidates ?? {};
+const typeOrValue = (v) => (typeof v === 'function' ? 'function' : v);
+const describeModule = (m) => ({ defineScaffold: typeOrValue(m.default?.defineScaffold), licenseFragment: typeOrValue(m.default?.licenseFragment) });
 const report = { registerHooks: typeof nodeModule.registerHooks };
 try {
   report.inside = describeModule(await withAuthoringFallback(() => import(insideUrl), options));
@@ -89,10 +96,10 @@ interface NoRegisterHooksReport extends ChildReport {
 }
 
 /** Fresh child per call: the `module.register` registration is once per process and cannot be undone. */
-async function loadInChildWithoutRegisterHooks(insideUrl: string, options: { candidates?: string[] } = {}): Promise<NoRegisterHooksReport> {
+async function loadInChildWithoutRegisterHooks(insideUrl: string, options: { candidates?: string[]; fragmentsCandidates?: string[] } = {}): Promise<NoRegisterHooksReport> {
   const { stdout } = await execFileAsync(
     process.execPath,
-    ['--import', 'tsx', '--input-type=module', '-e', CHILD_SCRIPT_NO_REGISTER_HOOKS, insideUrl, JSON.stringify(options.candidates ?? null)],
+    ['--import', 'tsx', '--input-type=module', '-e', CHILD_SCRIPT_NO_REGISTER_HOOKS, insideUrl, candidatesArgument(options)],
     { cwd: REPO_ROOT, encoding: 'utf8' }
   );
   const line = stdout.split('\n').find((l) => l.startsWith('REPORT:'));
@@ -232,6 +239,88 @@ describe('withAuthoringFallback — module.register branch (child process, regis
     expect(report.registerHooks).toBe('undefined');
     expect(report.inside).toBeUndefined();
     expect(report.insideError).toMatch(/running stackfold has no authoring module/);
+    expect(report.insideError).toContain('does-not-exist');
+  });
+});
+
+const FRAGMENTS_IMPORT = "import * as fragments from 'stackfold/fragments';\nexport default fragments;\n";
+const BOTH_IMPORTS =
+  "import { defineScaffold } from 'stackfold/authoring';\nimport { licenseFragment } from 'stackfold/fragments';\nexport default { defineScaffold, licenseFragment };\n";
+
+/** Installs a `stackfold` package beside the plugin `name`, exporting only `subpaths` (values are the module sources). */
+async function writeLocalStackfold(name: string, subpaths: Record<string, string>): Promise<void> {
+  const localPackage = join(root, name, 'node_modules', 'stackfold');
+  await mkdir(localPackage, { recursive: true });
+  const exports = Object.fromEntries(Object.keys(subpaths).map((subpath) => [`./${subpath}`, `./${subpath}.js`]));
+  await writeFile(join(localPackage, 'package.json'), JSON.stringify({ name: 'stackfold', version: '0.0.0', type: 'module', exports }), 'utf8');
+  for (const [subpath, source] of Object.entries(subpaths)) {
+    await writeFile(join(localPackage, `${subpath}.js`), source, 'utf8');
+  }
+}
+
+describe.each([
+  { variant: 'registerHooks', available: hasRegisterHooks, load: loadInChild, slug: 'sync' },
+  { variant: 'module.register', available: true, load: loadInChildWithoutRegisterHooks, slug: 'async' },
+])('withAuthoringFallback: "stackfold/fragments" ($variant branch, real node child process)', { timeout: 30_000 }, ({ available, load, slug, variant }) => {
+  /** The `module.register` cases prove nothing unless `registerHooks` really is gone in the child. */
+  function expectVariant(report: NoRegisterHooksReport): void {
+    if (variant === 'module.register') expect(report.registerHooks).toBe('undefined');
+  }
+
+  it.runIf(available)('resolves to the running package when the plugin directory cannot', async () => {
+    const report = await load(await writePluginModule(`${slug}-fragments`, FRAGMENTS_IMPORT));
+
+    expectVariant(report);
+    expect(report.insideError).toBeUndefined();
+    expect(report.inside).toEqual({ licenseFragment: 'function' });
+  });
+
+  it.runIf(available)('resolves together with "stackfold/authoring", each to its own module', async () => {
+    const report = await load(await writePluginModule(`${slug}-both`, BOTH_IMPORTS));
+
+    expectVariant(report);
+    expect(report.insideError).toBeUndefined();
+    expect(report.inside).toEqual({ defineScaffold: 'function', licenseFragment: 'function' });
+  });
+
+  it.runIf(available)('lets a local copy of stackfold win over the fallback', async () => {
+    const url = await writePluginModule(`${slug}-local`, FRAGMENTS_IMPORT);
+    await writeLocalStackfold(`${slug}-local`, { fragments: "export const licenseFragment = 'local-copy';\n" });
+
+    const report = await load(url);
+
+    expectVariant(report);
+    expect(report.inside).toEqual({ licenseFragment: 'local-copy' });
+  });
+
+  it.runIf(available)('covers a local copy too old to export "./fragments", without replacing its "./authoring"', async () => {
+    const url = await writePluginModule(`${slug}-old-local`, BOTH_IMPORTS);
+    await writeLocalStackfold(`${slug}-old-local`, { authoring: "export const defineScaffold = 'local-copy';\n" });
+
+    const report = await load(url);
+
+    expectVariant(report);
+    expect(report.insideError).toBeUndefined();
+    expect(report.inside).toEqual({ defineScaffold: 'local-copy', licenseFragment: 'function' });
+  });
+
+  it.runIf(available)('does not rescue any other subpath of stackfold', async () => {
+    const report = await load(await writePluginModule(`${slug}-other-subpath`, "import 'stackfold/core';\n"));
+
+    expectVariant(report);
+    expect(report.inside).toBeUndefined();
+    expect(report.insideError).toMatch(/Cannot find package 'stackfold'/);
+  });
+
+  it.runIf(available)('fails with a clear error when the running package has no fragments module', async () => {
+    const url = await writePluginModule(`${slug}-broken`, FRAGMENTS_IMPORT);
+    const missing = pathToFileURL(join(root, 'does-not-exist', 'index.js')).href;
+
+    const report = await load(url, { fragmentsCandidates: [missing] });
+
+    expectVariant(report);
+    expect(report.inside).toBeUndefined();
+    expect(report.insideError).toMatch(/cannot resolve "stackfold\/fragments".*running stackfold has no fragments module/);
     expect(report.insideError).toContain('does-not-exist');
   });
 });

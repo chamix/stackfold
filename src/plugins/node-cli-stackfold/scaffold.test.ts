@@ -127,9 +127,9 @@ describe('node-cli-stackfold: generated file tree', () => {
     const onDisk = readdirSync(templatesDir, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.endsWith('.hbs'))
       .map((entry) => relative(templatesDir, join(entry.parentPath, entry.name)).split('\\').join('/'))
-      .map((p) => p.replace(/\.hbs$/, ''))
-      .sort();
-    expect(onDisk).toEqual([...render().keys()].sort());
+      .map((p) => p.replace(/\.hbs$/, ''));
+    // Every other file has its own template; tsconfig.json comes from the official fragment catalog.
+    expect([...onDisk, 'tsconfig.json'].sort()).toEqual([...render().keys()].sort());
   });
 
   it('leaves no unresolved Handlebars expression and no governance reference in any file', () => {

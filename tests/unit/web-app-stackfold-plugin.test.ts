@@ -424,6 +424,28 @@ describe('web-app-stackfold plugin — end-to-end through the orchestrator (in-m
     expect(commands).toEqual(['/work/app: git init', '/work/app: npm install']);
   });
 
+  it('writes the LICENSE with the current year and the author, which needs the license fragment hooks to be wired', async () => {
+    const { runPlugin } = await import('../../src/core/orchestrator.js');
+    const written = new Map<string, string>();
+
+    const yearBefore = new Date().getFullYear();
+    await runPlugin(plugin, '/work/app', {
+      prompter: { ask: async () => ({ appName: 'Demo App', description: 'd', author: 'Ada Lovelace', appType: 'spa-react' }) },
+      fileWriter: {
+        ensureEmptyDir: async () => {},
+        writeFile: async (p, c) => {
+          written.set(p, c.toString());
+        },
+      },
+      processRunner: { run: async () => {} },
+    });
+    const yearAfter = new Date().getFullYear();
+
+    // Either year is right if the run straddles New Year.
+    const copyrightLine = written.get('/work/app/LICENSE')?.split('\n')[2];
+    expect([yearBefore, yearAfter].map((year) => `Copyright (c) ${year} Ada Lovelace`)).toContain(copyrightLine);
+  });
+
   it('scaffolds the single standalone file with zero post-actions run, through the unmodified pipeline (appType: standalone-html)', async () => {
     const { runPlugin } = await import('../../src/core/orchestrator.js');
     const written = new Map<string, string>();

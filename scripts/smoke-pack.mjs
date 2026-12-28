@@ -73,14 +73,22 @@ const GLOBAL_LABEL = 'global';
 const NPX_LABEL = 'npx';
 const FIXTURE_ID = 'smoke-synth-fixture';
 
-/** The `\\n` below must reach the fixture file as the two characters backslash + n. */
+/**
+ * Mounts an official fragment whose template is read from the installed package's `dist/`, and keeps a `validate`
+ * closure, so the emitted `scaffold.js` imports both `stackfold/authoring` and `stackfold/fragments` when loaded.
+ * The plain `license` namespace is on purpose: it must not collide with the ones the built-in plugins use.
+ * The `\\n` below must reach the fixture file as the two characters backslash + n.
+ */
 const FIXTURE_SOURCE = [
-  "import { defineScaffold, file, toValidate, pluginIdSchema } from 'stackfold/authoring';",
+  "import { defineScaffold, file, mountFragment, toValidate, pluginIdSchema } from 'stackfold/authoring';",
+  "import { licenseFragment } from 'stackfold/fragments';",
+  "const license = mountFragment(licenseFragment, {}, { namespace: 'license', inputs: { author: 'name' } });",
   'export default defineScaffold({',
   `  id: '${FIXTURE_ID}',`,
   "  description: 'smoke:pack synth fixture',",
   "  questions: [{ id: 'name', message: 'Name', type: 'input', validate: toValidate(pluginIdSchema) }],",
-  "  steps: [file('README.md', '{{name}}\\n')],",
+  "  steps: [file('README.md', '{{name}}\\n'), ...license.steps],",
+  '  hooks: license.hooks,',
   '});',
   '',
 ].join('\n');

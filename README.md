@@ -270,16 +270,20 @@ A few rules follow directly from that:
   <dir>` first (see [`stackfold scaffold synth
   <dir>`](#stackfold-scaffold-synth-dir) above) — register the `.js`/`.json`
   output, never the `.ts` source.
-- A `stackfold/authoring` import inside `scaffold.js` (on `plugin register`
-  and on later CLI runs) resolves from the plugin's own directory first, so
-  a local `stackfold` (a dependency, or one in an ancestor `node_modules`)
-  wins and can pin a version. If it can't be resolved there, stackfold uses
-  its own copy, the version of the running CLI, with no warning. A plugin
-  with no local `stackfold` therefore uses the CLI's version. This fallback
-  applies only to `stackfold/authoring`; any other missing package still
-  fails with Node's own error. `kind: npm-package` plugins are unchanged.
-  The same rule covers a `scaffold.ts` during `stackfold scaffold synth`,
-  including the check of the emitted `scaffold.js`.
+- A `stackfold/authoring` or `stackfold/fragments` import inside
+  `scaffold.js` (on `plugin register` and on later CLI runs) resolves from
+  the plugin's own directory first, so a local `stackfold` (a dependency, or
+  one in an ancestor `node_modules`) wins and can pin a version. If it can't
+  be resolved there, stackfold uses its own copy, the version of the running
+  CLI, with no warning. A plugin with no local `stackfold` therefore uses
+  the CLI's version, with a global or `npx` install too. Each of the two
+  specifiers is resolved separately: a local `stackfold` too old to export
+  `stackfold/fragments` still provides `stackfold/authoring`, and the CLI
+  provides the fragments. This fallback applies only to those two
+  specifiers; any other missing package still fails with Node's own error.
+  `kind: npm-package` plugins are unchanged. The same rule covers a
+  `scaffold.ts` during `stackfold scaffold synth`, including the check of
+  the emitted `scaffold.js`.
 - A sibling `.hbs` template loads via `loadTemplate(import.meta.dirname,
   ...)`, so it must stay next to the module wherever that module is
   registered from.
@@ -293,7 +297,7 @@ Three literal error messages cover the broken cases above:
 |---|---|
 | The module has no default export | `stackfold plugin register: "<path>" has no default export` |
 | A `.ts` file is given directly to `stackfold plugin register` | `stackfold plugin register: "<path>" is a TypeScript scaffold source — TS is authoring-time only, never a runtime contract. Run "stackfold scaffold synth <dir>" first, then register the resulting scaffold.json.` |
-| The running stackfold's own authoring module is missing (a broken install), so the `stackfold/authoring` fallback has nothing to resolve to | `cannot resolve "stackfold/authoring" from the plugin directory, and the running stackfold has no authoring module to fall back to (looked for: <paths>). Reinstall stackfold.` |
+| The running stackfold's own authoring or fragments module is missing (a broken install), so the fallback has nothing to resolve to | `cannot resolve "stackfold/authoring" from the plugin directory, and the running stackfold has no authoring module to fall back to (looked for: <paths>). Reinstall stackfold.` For `stackfold/fragments`, the message names that specifier and says `has no fragments module`. |
 
 ## External plugins
 
@@ -375,7 +379,8 @@ The generated `package.json` declares `stackfold` (a caret range at the
 version of the `stackfold` that generated it) and `vitest` as
 `devDependencies`, plus an `npm test` script (`vitest run`). After `npm
 install` in the plugin folder, `npm test` runs the generated test, and
-the plugin imports `stackfold/authoring` from its own installed copy.
+the plugin imports `stackfold/authoring` (and `stackfold/fragments`, if you
+use it) from its own installed copy.
 
 If you're extending *stackfold itself* — adding a new built-in plugin to
 this repo's own source tree — use `plugin-builder` instead:
@@ -401,7 +406,8 @@ extension), and optional lifecycle hooks (`preInit`, `postWrite`,
 Terraform-module-style so two fragments never collide on a question id —
 both are importable from `stackfold/authoring`; see [Composing fragments
 from an external plugin](#composing-fragments-from-an-external-plugin)
-below.
+below. Ready-made ones ship in `stackfold/fragments`; see [Official
+fragments](#official-fragments).
 
 This authoring system is how 6 of the 7 built-in plugins
 (`electron-stackfold`, `web-app-stackfold`, `plugin-builder`,
@@ -441,12 +447,20 @@ JSON data, not a closure, so they work fine in a hand-written
 
 ### Package entry points
 
-`stackfold` is a CLI first. Its only importable package entry point is
-`stackfold/authoring` (`defineScaffold`, `file`, `loadTemplate`, ...), the
-surface a TS-authored plugin imports. `import 'stackfold'` and deep
-imports such as `stackfold/dist/...` or `stackfold/package.json` fail with
-`ERR_PACKAGE_PATH_NOT_EXPORTED`. If you need something that isn't
-exported, open an issue instead of reaching into `dist/`.
+`stackfold` is a CLI first. It has two importable package entry points,
+both for plugin authors:
+
+- `stackfold/authoring` — the authoring API (`defineScaffold`, `file`,
+  `loadTemplate`, ...); see [`stackfold/authoring`
+  helpers](#stackfoldauthoring-helpers).
+- `stackfold/fragments` — the catalog of [official
+  fragments](#official-fragments).
+
+`import 'stackfold'` and deep imports such as `stackfold/dist/...` or
+`stackfold/package.json` fail with `ERR_PACKAGE_PATH_NOT_EXPORTED`. If you
+need something that isn't exported, open an issue instead of reaching into
+`dist/`. For how the CLI resolves both entry points when it loads a plugin,
+see [The `scaffold.js` contract](#the-scaffoldjs-contract).
 
 ### `stackfold/authoring` helpers
 
@@ -533,12 +547,171 @@ again.
 
 Each `namespace` must be unique for the lifetime of the process running
 `mountFragment` — mounting a second fragment under a namespace already
-in use throws. `composeFragments(...fragments)` concatenates several
-already-mounted fragments' `questions`/`steps`/`hooks` into one flat
-`Fragment`, which spreads into `defineScaffold(...)` the same way as a
-single mounted fragment above. `mergeHooks(a, b)` is the same
-per-lifecycle hook merge `composeFragments` applies internally, exposed
-separately for a caller composing hooks on its own.
+in use throws.
+
+**Use namespaces unique to your plugin**, such as `myPluginLicense` instead
+of `license`. A plugin with `validate` functions is registered from its
+`scaffold.js`, so its `mountFragment` calls run inside the CLI process each
+time the plugin is loaded. If two such plugins share the CLI's copy of
+`stackfold` and use the same namespace, a command that loads both, such as
+`stackfold list`, skips the second one with this error:
+
+```text
+mountFragment: namespace "license" is already in use — choose a different namespace
+```
+
+Built-in plugins prefix theirs with a short form of the plugin's name for
+the same reason. A plugin registered from its `scaffold.json` is not
+affected, because its fragments were already mounted by `synth`.
+
+`composeFragments(...fragments)` concatenates several already-mounted
+fragments' `questions`/`steps`/`hooks` into one flat `Fragment`, which
+spreads into `defineScaffold(...)` the same way as a single mounted fragment
+above. `mergeHooks(a, b)` is the same per-lifecycle hook merge
+`composeFragments` applies internally, exposed separately for a caller
+composing hooks on its own.
+
+### Official fragments
+
+`stackfold/fragments` is a catalog of ready-made fragments for files that
+most Node.js projects share. Mount them with `mountFragment` from
+`stackfold/authoring`, like [a fragment of your
+own](#composing-fragments-from-an-external-plugin):
+
+```ts
+import { gitignoreFragment, licenseFragment, tsconfigNodeFragment, vitestNodeFragment } from 'stackfold/fragments';
+```
+
+| Fragment | File (strategy) | Props | Question | Derived id |
+|---|---|---|---|---|
+| `licenseFragment` | `LICENSE`, MIT (`exclusive`) | `when?` | `author` | `year` |
+| `gitignoreFragment` | `.gitignore` (`append`) | `when?`; `extra?: string[]` (default `[]`), lines added after `node_modules/` and `dist/` | none | none |
+| `vitestNodeFragment` | `vitest.config.ts` (`exclusive`) | `when?`; `include: string[]` (required); `passWithNoTests?: boolean` (default `false`) | none | none |
+| `tsconfigNodeFragment` | `tsconfig.json` (`exclusive`) | `when?`; `target: string` (required), sets both `target` and `lib`; `types?: string[]` (default `['node']`); `include?: string[]` (default `['src/**/*.ts']`); `noUncheckedIndexedAccess?: boolean` (default `true`); `sourceMap?: boolean` (default `false`) | none | none |
+
+`when` is a JSON Logic expression that decides whether the file is written.
+The other `tsconfig.json` options are fixed: strict, `NodeNext` modules,
+compiled from `src/` to `dist/`. The prop types are exported as
+`LicenseFragmentProps`, `GitignoreFragmentProps`, `VitestNodeFragmentProps`,
+and `TsconfigNodeFragmentProps`.
+
+A complete `scaffold.ts` that mounts all four:
+
+```ts
+import { authorConstraints, defineScaffold, file, mergeHooks, mountFragment, step } from 'stackfold/authoring';
+import { gitignoreFragment, licenseFragment, tsconfigNodeFragment, vitestNodeFragment } from 'stackfold/fragments';
+
+const license = mountFragment(
+  licenseFragment,
+  { when: { '!!': { var: 'author' } } },
+  { namespace: 'myPluginLicense', inputs: { author: 'author' } }
+);
+const gitignore = mountFragment(gitignoreFragment, { extra: ['coverage/'] }, { namespace: 'myPluginGitignore' });
+const tsconfig = mountFragment(tsconfigNodeFragment, { target: 'ES2023' }, { namespace: 'myPluginTsconfig' });
+const vitest = mountFragment(vitestNodeFragment, { include: ['tests/**/*.test.ts'] }, { namespace: 'myPluginVitest' });
+
+export default defineScaffold({
+  id: 'my-plugin',
+  description: 'A plugin built from official fragments.',
+  questions: [
+    { id: 'appName', message: 'Name', type: 'input', default: 'my-app' },
+    { id: 'author', message: 'Author (optional)', type: 'input', default: '', constraints: authorConstraints },
+  ],
+  steps: [
+    file('README.md', '# {{appName}} ({{packageName}})\n'),
+    ...gitignore.steps,
+    ...license.steps,
+    ...tsconfig.steps,
+    ...vitest.steps,
+  ],
+  hooks: mergeHooks(
+    { preInit: [step('deriveAnswer', { from: 'appName', to: 'packageName', transform: 'npm-slug' })] },
+    license.hooks
+  ),
+});
+```
+
+Rules to follow when you mount them:
+
+- **Pass the hooks of `licenseFragment`.** Its year is derived in a
+  `preInit` hook; without it, the `LICENSE` has no year. If your plugin has
+  no hooks of its own, `hooks: license.hooks` is enough.
+- **Wire the author question.** `inputs: { author: '<your question id>' }`
+  reuses your plugin's question, so the author isn't asked twice. Without
+  `inputs`, add `...license.questions` to your `questions`.
+- **Handle an empty author.** Without a `when`, an empty author still writes
+  a `LICENSE`, with no copyright holder. The `when` in the example skips the
+  file instead; inside it, `author` is the fragment's local id, whatever
+  your own question is called.
+- **Declare the dependencies yourself.** No fragment touches `package.json`:
+  your plugin's own template must declare `vitest`, `typescript`, and
+  `@types/node`.
+- **Don't rely on separators in `extra`.** When another step also writes
+  `.gitignore`, the `append` strategy drops blank lines and repeated lines.
+- **Keep `{{` out of string props.** `extra`, `include`, `target`, and
+  `types` throw if a value contains it, because the content is compiled as a
+  Handlebars template.
+
+Compatibility: the export names, props, question and derived ids, files
+written, and strategies follow SemVer. The generated content may change in a
+minor release; the [CHANGELOG](./CHANGELOG.md) notes it.
+
+### Writing and publishing a reusable fragment
+
+Follow these conventions so that any plugin can mount your fragment:
+
+- Do one thing.
+- Never assume an id of the plugin that mounts it; receive it through
+  `inputs`.
+- Accept `when` and apply it to every file step.
+- Declare each file's `strategy` (`exclusive` when omitted).
+- Run no commands.
+- Prefer `constraints` to a `validate` function.
+
+The last one decides whether the plugin depends on your package after
+`stackfold scaffold synth`:
+
+- Without `validate` functions, the plugin is self-contained: templates are
+  inlined into `scaffold.json`, and it keeps working even if the fragment
+  package is removed.
+- With a `validate` function, the plugin's `scaffold.js` imports the
+  fragment package at run time, so the package must stay installed.
+
+To publish a fragment to npm, ship compiled JavaScript, include the `.hbs`
+files in `files`, and declare `stackfold` as a peer dependency.
+`package.json`:
+
+```json
+{
+  "name": "acme-editorconfig-fragment",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": "./index.js",
+  "files": ["index.js", "templates"],
+  "peerDependencies": { "stackfold": ">=2.8.0" }
+}
+```
+
+`index.js`, next to a `templates/editorconfig.hbs` that reads the answer by
+its local id, `{{indent}}`:
+
+```js
+import { file, loadTemplate } from 'stackfold/authoring';
+
+export const editorconfigFragment = ({ when }) => ({
+  questions: [
+    {
+      id: 'indent', message: 'Indent size', type: 'input', default: '2',
+      constraints: { rules: [{ matches: '^[248]$', message: 'Use 2, 4 or 8.' }] },
+    },
+  ],
+  steps: [file('.editorconfig', loadTemplate(import.meta.dirname, 'templates/editorconfig.hbs'), { when })],
+});
+```
+
+A plugin author installs the package, imports `editorconfigFragment` from
+`acme-editorconfig-fragment`, and mounts it with `mountFragment`, passing
+`{}` as the props when there is no `when`.
 
 ### Testing a scaffold.ts that mounts fragments
 

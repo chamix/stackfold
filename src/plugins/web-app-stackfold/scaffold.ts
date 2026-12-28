@@ -35,8 +35,12 @@
  * doesn't matter. `standaloneHtml`'s position is irrelevant: mutually
  * exclusive with every other fragment via `appType`, no path overlap.
  *
- * `packageName`/`year` are root-level `hooks.preInit` `deriveAnswer`
- * steps, exactly the pattern `electron-stackfold/scaffold.ts` already
+ * `.gitignore` and `LICENSE` come from the official fragment catalog
+ * (`src/authoring/fragments/`), listed right after `baseTs` so the files keep
+ * their order. The license fragment derives its own year, in its own hook.
+ *
+ * `packageName` is a root-level `hooks.preInit` `deriveAnswer`
+ * step, exactly the pattern `electron-stackfold/scaffold.ts` already
  * uses — `'npm-slug'` reuses `core/stringTransforms.ts`'s `toPackageName()`
  * verbatim, confirmed byte-identical to the old `web-app/
  * shared-questions.ts`'s own `toPackageName()`.
@@ -62,7 +66,8 @@
  * synth-time code-execution concern.
  */
 import { defineScaffold, step } from '../../authoring/builder.js';
-import { composeFragments, mountFragment } from '../../authoring/fragment.js';
+import { composeFragments, mergeHooks, mountFragment } from '../../authoring/fragment.js';
+import { gitignoreFragment, licenseFragment } from '../../authoring/fragments/index.js';
 import { appNameConstraints, authorConstraints, descriptionConstraints } from '../../core/validation.js';
 import { baseTsFragment } from './fragments/base-ts.js';
 import { eslintFragment } from './fragments/eslint.js';
@@ -141,33 +146,55 @@ const MAIN_FILE_BY_APP_TYPE = {
 // Mount every fragment under its own namespace (Task 041), passing each its
 // own `appType`-derived gate. See this module's header comment for why mount
 // order matters (byte-identical `package.json` key order).
+//
+// Every namespace starts with `webApp`: namespaces are unique per process, this
+// module is loaded by every CLI run, and an external plugin is likely to pick a
+// plain name such as `license` or `vitest`.
 // ---------------------------------------------------------------------------
 
-const baseTs = mountFragment(baseTsFragment, { when: WHEN_SPA }, { namespace: 'baseTs' });
+const baseTs = mountFragment(baseTsFragment, { when: WHEN_SPA }, { namespace: 'webAppBaseTs' });
+const gitignore = mountFragment(gitignoreFragment, { when: WHEN_SPA }, { namespace: 'webAppGitignore' });
+const license = mountFragment(
+  licenseFragment,
+  // `!!` rather than `!== ''`: it is also false when `author` is absent from
+  // the answers, which happens when `buildBlueprint()` is called directly.
+  { when: { and: [WHEN_SPA, { '!!': { var: 'author' } }] } },
+  { namespace: 'webAppLicense', inputs: { author: 'author' } }
+);
 const viteReact = mountFragment(
   viteReactFragment,
   { when: WHEN_SPA_REACT, introWhen: WHEN_SPA_REACT_INTRO, bareWhen: WHEN_SPA_REACT_BARE },
-  { namespace: 'viteReact' }
+  { namespace: 'webAppViteReact' }
 );
 const viteVanilla = mountFragment(
   viteVanillaFragment,
   { when: WHEN_SPA_VANILLA, introWhen: WHEN_SPA_VANILLA_INTRO, bareWhen: WHEN_SPA_VANILLA_BARE },
-  { namespace: 'viteVanilla' }
+  { namespace: 'webAppViteVanilla' }
 );
 const viteVue = mountFragment(
   viteVueFragment,
   { when: WHEN_SPA_VUE, introWhen: WHEN_SPA_VUE_INTRO, bareWhen: WHEN_SPA_VUE_BARE },
-  { namespace: 'viteVue' }
+  { namespace: 'webAppViteVue' }
 );
-const vitest = mountFragment(vitestFragment, { when: WHEN_SPA }, { namespace: 'vitest' });
-const eslint = mountFragment(eslintFragment, { when: WHEN_SPA }, { namespace: 'eslint' });
+const vitest = mountFragment(vitestFragment, { when: WHEN_SPA }, { namespace: 'webAppVitest' });
+const eslint = mountFragment(eslintFragment, { when: WHEN_SPA }, { namespace: 'webAppEslint' });
 const standaloneHtml = mountFragment(
   standaloneHtmlFragment,
   { introWhen: WHEN_STANDALONE_INTRO, bareWhen: WHEN_STANDALONE_BARE },
-  { namespace: 'standaloneHtml' }
+  { namespace: 'webAppStandaloneHtml' }
 );
 
-const composed = composeFragments(baseTs, viteReact, viteVanilla, viteVue, vitest, eslint, standaloneHtml);
+const composed = composeFragments(
+  baseTs,
+  gitignore,
+  license,
+  viteReact,
+  viteVanilla,
+  viteVue,
+  vitest,
+  eslint,
+  standaloneHtml
+);
 
 export default defineScaffold({
   id: 'web-app-stackfold',
@@ -231,10 +258,8 @@ export default defineScaffold({
 
   mainFile: MAIN_FILE_BY_APP_TYPE,
 
-  hooks: {
-    preInit: [
-      step('deriveAnswer', { from: 'appName', to: 'packageName', transform: 'npm-slug' }),
-      step('deriveAnswer', { from: 'appName', to: 'year', transform: 'current-year' }),
-    ],
-  },
+  hooks: mergeHooks(
+    { preInit: [step('deriveAnswer', { from: 'appName', to: 'packageName', transform: 'npm-slug' })] },
+    composed.hooks
+  ),
 });

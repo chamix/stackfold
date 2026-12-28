@@ -22,9 +22,11 @@
  * A faithful, mechanical port of the previous `scaffold.json`'s
  * `questions`/`steps`/`hooks` — same question ids/messages/types/defaults,
  * same file set, same per-file `when` gates, same `jsonEscapeKeys` usage,
- * same `hooks.preInit` `deriveAnswer` steps (`packageName`/`bridgeGlobal`/
- * `year`) — not a redesign. Every former inline Handlebars `content` string
- * now lives in its own sibling `.hbs` file under `templates/`, mirroring
+ * same `hooks.preInit` `deriveAnswer` steps (`packageName`/`bridgeGlobal`) —
+ * not a redesign. `LICENSE` (with its derived year), `.gitignore` and
+ * `vitest.config.ts` come from the official fragment catalog
+ * (`src/authoring/fragments/`). Every other former inline Handlebars `content`
+ * string now lives in its own sibling `.hbs` file under `templates/`, mirroring
  * this plugin's own generated directory layout (e.g.
  * `templates/src/main/index.ts.hbs` → generated `src/main/index.ts`),
  * loaded once at module-evaluation time via `loadTemplate()`
@@ -40,6 +42,8 @@
  * mitigation needed here.
  */
 import { defineScaffold, file, step } from '../../authoring/builder.js';
+import { mergeHooks, mountFragment } from '../../authoring/fragment.js';
+import { gitignoreFragment, licenseFragment, vitestNodeFragment } from '../../authoring/fragments/index.js';
 import { loadTemplate } from '../../authoring/templateLoader.js';
 import { appNameConstraints, authorConstraints, descriptionConstraints } from '../../core/validation.js';
 
@@ -56,14 +60,11 @@ const dir = import.meta.dirname;
 
 const PACKAGE_JSON_TEMPLATE = loadTemplate(dir, 'templates/package.json.hbs');
 const README_TEMPLATE = loadTemplate(dir, 'templates/README.md.hbs');
-const GITIGNORE_TEMPLATE = loadTemplate(dir, 'templates/.gitignore.hbs');
-const LICENSE_TEMPLATE = loadTemplate(dir, 'templates/LICENSE.hbs');
 const TSCONFIG_JSON_TEMPLATE = loadTemplate(dir, 'templates/tsconfig.json.hbs');
 const TSCONFIG_BASE_JSON_TEMPLATE = loadTemplate(dir, 'templates/tsconfig.base.json.hbs');
 const TSCONFIG_MAIN_JSON_TEMPLATE = loadTemplate(dir, 'templates/tsconfig.main.json.hbs');
 const TSCONFIG_RENDERER_JSON_TEMPLATE = loadTemplate(dir, 'templates/tsconfig.renderer.json.hbs');
 const TSCONFIG_TYPECHECK_JSON_TEMPLATE = loadTemplate(dir, 'templates/tsconfig.typecheck.json.hbs');
-const VITEST_CONFIG_TEMPLATE = loadTemplate(dir, 'templates/vitest.config.ts.hbs');
 const MAIN_WINDOW_CONFIG_TEMPLATE = loadTemplate(dir, 'templates/src/main/windowConfig.ts.hbs');
 const MAIN_LINK_POLICY_TEMPLATE = loadTemplate(dir, 'templates/src/main/linkPolicy.ts.hbs');
 const MAIN_IPC_TEMPLATE = loadTemplate(dir, 'templates/src/main/ipc.ts.hbs');
@@ -106,6 +107,28 @@ const WHEN_NOT_SETTINGS_OR_SKINS = { '!': WHEN_SETTINGS_OR_SKINS };
 const WHEN_SETTINGS = { var: 'includeSettings' };
 const WHEN_SKINS = { var: 'includeSkins' };
 const WHEN_ABOUT_HELP = { var: 'includeAboutHelp' };
+
+// ---------------------------------------------------------------------------
+// Official fragments. Their namespaces carry the plugin's name because
+// namespaces are unique per process, and an external plugin that uses the
+// same fragment is likely to pick a plain name such as `license`.
+// ---------------------------------------------------------------------------
+
+const license = mountFragment(
+  licenseFragment,
+  { when: WHEN_AUTHOR_PROVIDED },
+  { namespace: 'electronLicense', inputs: { author: 'author' } }
+);
+const gitignore = mountFragment(
+  gitignoreFragment,
+  { extra: ['out/', '.vite/', '*.log', 'release/', 'test-results/', 'playwright-report/'] },
+  { namespace: 'electronGitignore' }
+);
+const vitest = mountFragment(
+  vitestNodeFragment,
+  { include: ['tests/**/*.test.ts'], passWithNoTests: true },
+  { namespace: 'electronVitest' }
+);
 
 export default defineScaffold({
   id: 'electron-stackfold',
@@ -173,14 +196,14 @@ export default defineScaffold({
   steps: [
     file('package.json', PACKAGE_JSON_TEMPLATE, { jsonEscapeKeys: ['appName', 'description', 'author'] }),
     file('README.md', README_TEMPLATE),
-    file('.gitignore', GITIGNORE_TEMPLATE),
-    file('LICENSE', LICENSE_TEMPLATE, { when: WHEN_AUTHOR_PROVIDED }),
+    ...gitignore.steps,
+    ...license.steps,
     file('tsconfig.json', TSCONFIG_JSON_TEMPLATE, { when: WHEN_NOT_SETTINGS_OR_SKINS }),
     file('tsconfig.base.json', TSCONFIG_BASE_JSON_TEMPLATE, { when: WHEN_SETTINGS_OR_SKINS }),
     file('tsconfig.main.json', TSCONFIG_MAIN_JSON_TEMPLATE, { when: WHEN_SETTINGS_OR_SKINS }),
     file('tsconfig.renderer.json', TSCONFIG_RENDERER_JSON_TEMPLATE, { when: WHEN_SETTINGS_OR_SKINS }),
     file('tsconfig.typecheck.json', TSCONFIG_TYPECHECK_JSON_TEMPLATE),
-    file('vitest.config.ts', VITEST_CONFIG_TEMPLATE),
+    ...vitest.steps,
     file('src/main/windowConfig.ts', MAIN_WINDOW_CONFIG_TEMPLATE),
     file('src/main/linkPolicy.ts', MAIN_LINK_POLICY_TEMPLATE),
     file('src/main/ipc.ts', MAIN_IPC_TEMPLATE),
@@ -214,11 +237,13 @@ export default defineScaffold({
     step('gitInit', {}),
   ],
 
-  hooks: {
-    preInit: [
-      step('deriveAnswer', { from: 'appName', to: 'packageName', transform: 'npm-slug' }),
-      step('deriveAnswer', { from: 'packageName', to: 'bridgeGlobal', transform: 'js-identifier-suffix', suffix: 'Api' }),
-      step('deriveAnswer', { from: 'appName', to: 'year', transform: 'current-year' }),
-    ],
-  },
+  hooks: mergeHooks(
+    {
+      preInit: [
+        step('deriveAnswer', { from: 'appName', to: 'packageName', transform: 'npm-slug' }),
+        step('deriveAnswer', { from: 'packageName', to: 'bridgeGlobal', transform: 'js-identifier-suffix', suffix: 'Api' }),
+      ],
+    },
+    license.hooks
+  ),
 });

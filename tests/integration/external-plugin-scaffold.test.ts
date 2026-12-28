@@ -1,8 +1,10 @@
+import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runPluginList, runPluginRegister, runPluginUnregister, type PluginCommandDependencies } from '../../src/cli/commands/plugin.js';
 import { runList } from '../../src/cli/commands/list.js';
@@ -39,6 +41,7 @@ import pluginScaffoldDefinition from '../../src/plugins/plugin-scaffold/scaffold
  * integration tier, not that script's slow real-tarball acceptance tier).
  */
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const execFileAsync = promisify(execFile);
 
 /**
  * Installs just enough of a real `node_modules/stackfold` for the
@@ -67,11 +70,9 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 async function installStackfoldAuthoringPackage(installDir: string): Promise<void> {
   const pkgDir = join(installDir, 'node_modules', 'stackfold');
   await mkdir(pkgDir, { recursive: true });
-  await writeFile(
-    join(pkgDir, 'package.json'),
-    JSON.stringify({ name: 'stackfold', type: 'module', exports: { './authoring': './dist/authoring/index.js' } }),
-    'utf8'
-  );
+  // The real "exports" map, not a copy of it: a subpath missing there must fail here too.
+  const { exports } = JSON.parse(await readFile(join(REPO_ROOT, 'package.json'), 'utf8')) as { exports: unknown };
+  await writeFile(join(pkgDir, 'package.json'), JSON.stringify({ name: 'stackfold', type: 'module', exports }), 'utf8');
   await cp(join(REPO_ROOT, 'dist'), join(pkgDir, 'dist'), { recursive: true });
   await cp(join(REPO_ROOT, 'node_modules', 'zod'), join(installDir, 'node_modules', 'zod'), { recursive: true });
   await cp(join(REPO_ROOT, 'node_modules', 'handlebars'), join(installDir, 'node_modules', 'handlebars'), { recursive: true });
@@ -434,6 +435,127 @@ export default defineScaffold({
       const unregisterDeps = pluginDeps();
       const unregisterCode = await runPluginUnregister(pluginId, { project: true }, unregisterDeps);
       expect(unregisterCode).toBe(0);
+    },
+    60000
+  );
+
+  it(
+    'a scaffold.ts authored outside this repo can mount official fragments from stackfold/fragments, through a real synth + register + init',
+    async () => {
+      const pluginId = 'official-fragments-demo';
+      const authorDir = join(projectDir, pluginId);
+      const outputDir = join(projectDir, 'official-fragments-output');
+
+      await installStackfoldAuthoringPackage(projectDir);
+      await mkdir(authorDir, { recursive: true });
+      await writeFile(join(authorDir, 'package.json'), JSON.stringify({ name: pluginId, private: true, type: 'module' }), 'utf8');
+      await writeFile(
+        join(authorDir, 'scaffold.ts'),
+        `
+import { authorConstraints, defineScaffold, file, mountFragment } from 'stackfold/authoring';
+import { gitignoreFragment, licenseFragment } from 'stackfold/fragments';
+
+const license = mountFragment(
+  licenseFragment,
+  { when: { '!!': { var: 'author' } } },
+  { namespace: 'license', inputs: { author: 'owner' } }
+);
+const gitignore = mountFragment(gitignoreFragment, { extra: ['coverage/'] }, { namespace: 'gitignore' });
+
+export default defineScaffold({
+  id: '${pluginId}',
+  description: 'Integration fixture: composed from official fragments.',
+  questions: [{ id: 'owner', message: 'Copyright holder', type: 'input', default: '', constraints: authorConstraints }],
+  steps: [file('README.md', 'By {{owner}}\\n'), ...gitignore.steps, ...license.steps],
+  hooks: license.hooks,
+});
+`,
+        'utf8'
+      );
+
+      const realProcessRunner = new ExecaProcessRunner();
+      // Plain Node, without the CLI: its fallback would hide a subpath missing from the "exports" map.
+      await realProcessRunner.run('node', ['--input-type=module', '-e', "await import('stackfold/fragments');"], { cwd: authorDir });
+      await realProcessRunner.run('node', [join(REPO_ROOT, 'dist', 'cli', 'index.js'), 'scaffold', 'synth', authorDir]);
+
+      const registerDeps = pluginDeps();
+      const registerCode = await runPluginRegister(join(authorDir, 'scaffold.json'), { project: true }, registerDeps);
+      expect(registerDeps.stderrLines).toEqual([]);
+      expect(registerCode).toBe(0);
+
+      const initStderr: string[] = [];
+      const initCode = await runInit(
+        pluginId,
+        outputDir,
+        {
+          registry: compositeRegistry(),
+          ports: {
+            prompter: { ask: async () => ({ owner: 'Ann "Q" \\ B' }) },
+            fileWriter: new NodeFileWriter(),
+            processRunner: realProcessRunner,
+          },
+          opener: { open: async () => {} },
+          cwd: () => projectDir,
+          stdout: () => {},
+          stderr: (l) => initStderr.push(l),
+        },
+        { open: false }
+      );
+      expect(initStderr).toEqual([]);
+      expect(initCode).toBe(0);
+
+      const license = await readFile(join(outputDir, 'LICENSE'), 'utf8');
+      expect(license).toContain(`Copyright (c) ${new Date().getFullYear()} Ann "Q" \\ B\n`);
+      await expect(readFile(join(outputDir, '.gitignore'), 'utf8')).resolves.toBe('node_modules/\ndist/\ncoverage/\n');
+    },
+    60000
+  );
+
+  it(
+    'a scaffold.ts that uses the running CLI\'s own stackfold can mount fragments under ordinary namespaces the built-ins might also want',
+    async () => {
+      // No node_modules/stackfold here, on purpose: the plugin then shares the CLI's module instance, and with it the
+      // registry of namespaces the built-in plugins already took. A local copy would have its own, empty registry.
+      const pluginId = 'plain-namespaces-demo';
+      const authorDir = join(projectDir, pluginId);
+      await mkdir(authorDir, { recursive: true });
+      await writeFile(join(authorDir, 'package.json'), JSON.stringify({ name: pluginId, private: true, type: 'module' }), 'utf8');
+      // The validate closure makes `synth` emit scaffold.js, so `plugin register` and `list` mount the fragments again.
+      await writeFile(
+        join(authorDir, 'scaffold.ts'),
+        `
+import { composeFragments, defineScaffold, file, mountFragment, pluginIdSchema, toValidate } from 'stackfold/authoring';
+import { gitignoreFragment, licenseFragment, tsconfigNodeFragment, vitestNodeFragment } from 'stackfold/fragments';
+
+const eslintFragment = () => ({ questions: [], steps: [file('eslint.config.js', 'export default [];\\n')] });
+const composed = composeFragments(
+  mountFragment(vitestNodeFragment, { include: ['tests/**/*.test.ts'] }, { namespace: 'vitest' }),
+  mountFragment(licenseFragment, {}, { namespace: 'license', inputs: { author: 'name' } }),
+  mountFragment(gitignoreFragment, {}, { namespace: 'gitignore' }),
+  mountFragment(tsconfigNodeFragment, { target: 'ES2023' }, { namespace: 'tsconfig' }),
+  mountFragment(eslintFragment, undefined, { namespace: 'eslint' })
+);
+
+export default defineScaffold({
+  id: '${pluginId}',
+  description: 'Integration fixture: ordinary namespaces.',
+  questions: [{ id: 'name', message: 'Name', type: 'input', validate: toValidate(pluginIdSchema) }],
+  steps: composed.steps,
+  hooks: composed.hooks,
+});
+`,
+        'utf8'
+      );
+      const env = { ...process.env, HOME: projectDir, USERPROFILE: projectDir };
+      const cli = (...args: string[]) =>
+        execFileAsync(process.execPath, [join(REPO_ROOT, 'dist', 'cli', 'index.js'), ...args], { cwd: projectDir, env, encoding: 'utf8' });
+
+      await cli('scaffold', 'synth', authorDir);
+      await cli('plugin', 'register', join(authorDir, 'scaffold.js'), '--project');
+      const list = await cli('list');
+
+      expect(list.stderr).toBe('');
+      expect(list.stdout).toContain(pluginId);
     },
     60000
   );
