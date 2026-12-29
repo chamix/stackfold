@@ -355,6 +355,45 @@ Three literal error messages cover the broken cases above:
 | A `.ts` file is given directly to `stackfold plugin register` | `stackfold plugin register: "<path>" is a TypeScript scaffold source — TS is authoring-time only, never a runtime contract. Run "stackfold scaffold synth <dir>" first, then register the resulting scaffold.json.` |
 | The running stackfold's own authoring or fragments module is missing (a broken install), so the fallback has nothing to resolve to | `cannot resolve "stackfold/authoring" from the plugin directory, and the running stackfold has no authoring module to fall back to (looked for: <paths>). Reinstall stackfold.` For `stackfold/fragments`, the message names that specifier and says `has no fragments module`. |
 
+## Using stackfold from an AI agent
+
+This repo includes a skill in the open
+[Agent Skills](https://agentskills.io) format. It teaches a coding agent to
+pick a stack, answer its questions, run `init` without prompts, and check the
+generated project.
+
+Install it in Claude Code:
+
+```bash
+claude plugin marketplace add chamix/stackfold
+claude plugin install stackfold@stackfold
+```
+
+Install it in GitHub Copilot or another agent with the GitHub CLI
+(`gh skill` is in preview):
+
+```bash
+gh skill install chamix/stackfold stackfold
+```
+
+In a terminal, `gh` asks for the agent and the scope. To answer in advance,
+pass `--agent` (for example `--agent github-copilot`) and `--scope`
+(`project` or `user`).
+
+Then ask for a project in your own words, for example:
+
+```text
+Create a React web app called my-dashboard in ./my-dashboard.
+```
+
+- **Requirements:** Node.js 22+, npm, and network access. The skill runs
+  stackfold 2.10.0 or later through `npx`, so no global install is needed.
+- **Permissions:** the skill grants itself none; your agent asks for approval
+  as it normally does.
+- **Location:** the skill is not part of the npm package. `plugins/` at the
+  repo root holds this agent plugin; stackfold's own built-in plugins are in
+  `src/plugins/`.
+
 ## External plugins
 
 Register a plugin stackfold doesn't ship with, without editing

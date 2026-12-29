@@ -1,0 +1,16 @@
+{
+  "name": "stackfold",
+  "description": "Agent skills for stackfold, a scaffolding CLI for new projects.",
+  "owner": {
+    "name": "Camilo Vera"
+  },
+  "plugins": [
+    {
+      "name": "stackfold",
+      "source": "./plugins/stackfold",
+      "description": "Creates new projects with the stackfold CLI: Electron desktop apps, web apps, Node HTTP APIs, Node CLIs and stackfold plugins.",
+      "homepage": "https://github.com/chamix/stackfold#readme",
+      "license": "MIT"
+    }
+  ]
+}
