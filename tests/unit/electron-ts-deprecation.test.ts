@@ -181,7 +181,7 @@ describe('other 4 built-ins — list/info text stays byte-identical (I2/I3: no c
       '  appName (input): Application name [default: my-web-app]',
       '  description (input): Short description [default: A web app.]',
       '  author (input): Author (optional, used for package.json and an MIT LICENSE) [default: ]',
-      '  appType (select): App type [default: spa-react]',
+      '  appType (select): App type [one of: standalone-html, spa-react, spa-vue, spa-vanilla] [default: spa-react]',
       '  includeStackfoldIntro (confirm): Include a short Stackfold intro on the main screen? (you can remove it anytime) [default: true]',
     ]);
   });

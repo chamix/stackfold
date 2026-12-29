@@ -588,6 +588,95 @@ describe('runInit — non-interactive answers via --config / --answer (testing f
     expect(s.askCalls).toEqual([1]);
     expect(received).toEqual({ appName: 'From Interactive Prompt', includeSettings: true });
   });
+
+  describe('answers that match no question', () => {
+    const VALID = ['appName=App', 'includeSettings=true'];
+    const ASKS_FOR = 'fake asks for: appName, includeSettings.';
+
+    async function writeConfig(content: string): Promise<string> {
+      const configPath = join(tmpDir, 'config.json');
+      await writeFile(configPath, content);
+      return configPath;
+    }
+
+    it('warns once, for --config and --answer together, in order and without duplicates', async () => {
+      const config = await writeConfig(JSON.stringify({ typo: 1, appName: 'App', shared: 'x' }));
+      let received: Answers | undefined;
+      const s = setup({ questions: QUESTIONS, onBuildBlueprint: (answers) => (received = answers) });
+
+      const code = await runInit('fake', 'my-app', s.deps, {
+        config,
+        answer: ['shared=y', 'foo=1', 'includeSettings=true', '10=x', 'foo=2'],
+      });
+
+      expect(code).toBe(0);
+      expect(s.stderr).toEqual([`stackfold init: ignoring unknown answers: typo, shared, foo, 10. ${ASKS_FOR}`]);
+      expect(received).toEqual({ appName: 'App', includeSettings: true });
+      expect(s.writes).toHaveLength(2);
+    });
+
+    it('says nothing when every answer matches a question', async () => {
+      const s = setup({ questions: QUESTIONS });
+
+      expect(await runInit('fake', 'my-app', s.deps, { answer: VALID })).toBe(0);
+
+      expect(s.stderr).toEqual([]);
+    });
+
+    it('warns before anything is generated', async () => {
+      const events: string[] = [];
+      const s = setup({ questions: QUESTIONS, onBuildBlueprint: () => events.push('blueprint') });
+      s.deps.stderr = () => events.push('warning');
+
+      await runInit('fake', 'my-app', s.deps, { answer: [...VALID, 'typo=1'] });
+
+      expect(events).toEqual(['warning', 'blueprint']);
+    });
+
+    it('still warns when the run then fails, so a misspelled required answer is explained', async () => {
+      const s = setup({ questions: QUESTIONS });
+
+      expect(await runInit('fake', 'my-app', s.deps, { answer: ['appname=App', 'includeSettings=true'] })).toBe(1);
+
+      expect(s.stderr[0]).toBe(`stackfold init: ignoring unknown answers: appname. ${ASKS_FOR}`);
+      expect(s.stderr[1]).toMatch(/appName/);
+    });
+
+    it('compares own keys only: names inherited from Object.prototype are unknown too', async () => {
+      const config = await writeConfig('{"__proto__": "x", "toString": "x"}');
+      const s = setup({ questions: QUESTIONS });
+
+      expect(
+        await runInit('fake', 'my-app', s.deps, { config, answer: [...VALID, 'constructor=x', '__proto__=x'] })
+      ).toBe(0);
+
+      expect(s.stderr).toEqual([
+        `stackfold init: ignoring unknown answers: __proto__, toString, constructor. ${ASKS_FOR}`,
+      ]);
+    });
+
+    it('has a message of its own for a plugin with no questions', async () => {
+      const s = setup();
+
+      expect(await runInit('fake', 'my-app', s.deps, { answer: ['x=1'] })).toBe(0);
+
+      expect(s.stderr).toEqual(['stackfold init: ignoring unknown answers: x. fake asks no questions.']);
+    });
+
+    it('stays on one readable line whatever the keys contain', async () => {
+      const config = await writeConfig(
+        JSON.stringify({ 'a\nb': 1, '\u001b[31mred': 1, 'c1\u009b\u2028\u202e': 1, 'x, y': 1, '': 1, 'año': 1 })
+      );
+      const s = setup({ questions: QUESTIONS });
+
+      expect(await runInit('fake', 'my-app', s.deps, { config, answer: VALID })).toBe(0);
+
+      expect(s.stderr).toEqual([
+        'stackfold init: ignoring unknown answers: "a\\nb", "\\u001b[31mred", "c1\\u009b\\u2028\\u202e", "x, y", "", año. ' +
+          ASKS_FOR,
+      ]);
+    });
+  });
 });
 
 describe('runInit — closing legend', () => {

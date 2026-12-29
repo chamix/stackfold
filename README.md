@@ -198,17 +198,70 @@ stackfold init electron-stackfold ./out --answer appName="CI Smoke Test" --answe
   `"true"`/`"false"` become booleans, everything else stays a string.
 - `--answer` wins over `--config` on a shared key. Giving neither flag
   keeps the normal interactive prompts.
+- Answer names are question ids. To find them, run
+  [`stackfold info <stack>`](#stackfold-list--stackfold-info-stack), with
+  `--json` for programs.
+- An answer whose name matches no question is ignored, with one warning on
+  stderr that lists the unknown and the valid names. The exit code does not
+  change. A future major version will turn this into an error.
 
 ### `stackfold list` / `stackfold info <stack>`
 
 ```bash
-stackfold list              # every available plugin (built-in + registered)
-stackfold info electron-stackfold  # one plugin's description, prerequisites, questions
+stackfold list                           # every available plugin (built-in + registered)
+stackfold info electron-stackfold        # one plugin's description, prerequisites, questions
+stackfold list --json                    # the same list, as JSON
+stackfold info web-app-stackfold --json  # one plugin's help, as JSON
 ```
 
 A plugin's richer help (display name, details prose) is optional in the
 plugin contract — both commands work the same with or without it,
 falling back to the plugin's id and its mandatory one-line description.
+`info` shows each question's id, type, message, and default, plus the
+choices of a `select` question.
+
+#### JSON output
+
+Pass `--json` to either command to read its output from a script or another
+program:
+
+- `list --json` prints `{ "stacks": [{ "id", "name", "description" }] }`.
+- `info <stack> --json` prints `id`, `name`, `description`, `details`, and
+  `questions`. Each question has `id`, `message`, `type`, `choices`,
+  `default`, and `constraints`.
+
+Example output of `stackfold info web-app-stackfold --json`, trimmed to one
+question and without `details`:
+
+```json
+{
+  "id": "web-app-stackfold",
+  "name": "Web App",
+  "description": "Web app: a standalone HTML file, or a Vite single-page app in React, Vue or vanilla TypeScript (with vitest and ESLint).",
+  "questions": [
+    {
+      "id": "appType",
+      "message": "App type",
+      "type": "select",
+      "choices": ["standalone-html", "spa-react", "spa-vue", "spa-vanilla"],
+      "default": "spa-react"
+    }
+  ]
+}
+```
+
+- **Optional fields:** `details`, `choices`, `default`, and `constraints` are
+  left out when absent. `name` is always present and falls back to the id.
+- **Validation:** `constraints` has the shape described in
+  [`QuestionConstraints`](#questionconstraints). It may not be the only
+  validation: a question can also have a `validate` function, which JSON
+  cannot represent. `init` reports the answers it rejects.
+- **Streams and exit code:** stdout is a single JSON document without colors;
+  warnings and errors go to stderr. An unknown stack exits with code 1 and
+  leaves stdout empty.
+- **Compatibility:** the format follows SemVer. A minor release may add
+  fields, so ignore the ones you don't know. Removing or changing a field
+  requires a major release.
 
 ### `stackfold scaffold synth <dir>`
 
@@ -290,6 +343,9 @@ A few rules follow directly from that:
 - Add `"type": "module"` to the plugin's own `package.json` (what
   `plugin-scaffold` itself generates), or use a `.mjs` extension — don't
   rely on Node's ESM-syntax auto-detection.
+- Don't write to stdout when the module loads (for example, with a top-level
+  `console.log`): it runs in the CLI's own process, so the text would break
+  the [JSON output](#json-output) of `list` and `info`.
 
 Three literal error messages cover the broken cases above:
 

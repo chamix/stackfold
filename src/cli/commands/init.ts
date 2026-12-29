@@ -11,7 +11,7 @@ import {
   type ScaffoldResult,
 } from '../../core/orchestrator.js';
 import type { PluginRegistry } from '../../core/ports.js';
-import type { Answers, AnswerValue, QuestionDefinition } from '../../core/types.js';
+import type { Answers, AnswerValue, QuestionDefinition, StackfoldPlugin } from '../../core/types.js';
 import type { ProjectOpener } from '../../infra/open.js';
 import { StaticPrompter } from '../../infra/prompter.js';
 import { formatPluginListEntry } from '../pluginHelp.js';
@@ -126,11 +126,12 @@ export async function runInit(
   const targetDir = resolve(deps.cwd(), directory);
 
   try {
-    const nonInteractiveAnswers = await resolveNonInteractiveAnswers(
-      options?.config,
-      options?.answer ?? [],
-      deps.cwd()
-    );
+    const nonInteractive = await resolveNonInteractiveAnswers(options?.config, options?.answer ?? [], deps.cwd());
+    const nonInteractiveAnswers = nonInteractive?.answers;
+    if (nonInteractive !== undefined) {
+      const warning = unknownAnswersWarning(plugin, nonInteractive.givenKeys);
+      if (warning !== undefined) stderr(warning);
+    }
     if (nonInteractiveAnswers === undefined && deps.canPrompt?.() === false) {
       stderr(
         'stackfold init: no interactive terminal is available to ask the questions. ' +
@@ -243,14 +244,15 @@ async function maybePromptToOpen(
  *
  * Does no filtering/validation of its own — `resolveAnswers()` in the
  * orchestrator already drops undeclared keys, type-checks, and applies
- * each question's own `validate()`. This just produces the raw, possibly-
- * partial `Answers` map `StaticPrompter` will hand back verbatim.
+ * each question's own `validate()`. This just produces `answers`, the raw,
+ * possibly-partial map `StaticPrompter` will hand back verbatim, and
+ * `givenKeys`, the key names the unknown-answers warning is built from.
  */
 export async function resolveNonInteractiveAnswers(
   configPath: string | undefined,
   answerFlags: string[],
   cwd: string
-): Promise<Answers | undefined> {
+): Promise<NonInteractiveAnswers | undefined> {
   if (configPath === undefined && answerFlags.length === 0) return undefined;
 
   let configAnswers: Answers = {};
@@ -263,6 +265,7 @@ export async function resolveNonInteractiveAnswers(
     configAnswers = config as Answers;
   }
 
+  const givenKeys = Object.keys(configAnswers);
   const overrideAnswers: Answers = {};
   for (const entry of answerFlags) {
     const separatorIndex = entry.indexOf('=');
@@ -272,9 +275,52 @@ export async function resolveNonInteractiveAnswers(
     const key = entry.slice(0, separatorIndex);
     const rawValue = entry.slice(separatorIndex + 1);
     overrideAnswers[key] = coerceAnswerValue(rawValue);
+    givenKeys.push(key);
   }
 
-  return { ...configAnswers, ...overrideAnswers };
+  return { answers: { ...configAnswers, ...overrideAnswers }, givenKeys };
+}
+
+export interface NonInteractiveAnswers {
+  answers: Answers;
+  /**
+   * Every key given, `--config` first and then `--answer`, possibly repeated.
+   * The order is exact only for `--answer`: the parsed config object already
+   * lists its integer-like keys first. Kept apart from `answers` because
+   * merging into an object would reorder the `--answer` keys the same way and
+   * drop an assigned `__proto__`.
+   */
+  givenKeys: string[];
+}
+
+/** The one-line warning for answers that match no question, or `undefined` when every one matches. */
+function unknownAnswersWarning(plugin: StackfoldPlugin, givenKeys: string[]): string | undefined {
+  const questionIds = new Set(plugin.questions().map((question) => question.id));
+  const unknownKeys = [...new Set(givenKeys)].filter((key) => !questionIds.has(key));
+  if (unknownKeys.length === 0) return undefined;
+
+  const asksFor =
+    questionIds.size === 0 ? 'asks no questions' : `asks for: ${[...questionIds].map(printableKey).join(', ')}`;
+  return `stackfold init: ignoring unknown answers: ${unknownKeys.map(printableKey).join(', ')}. ${plugin.id} ${asksFor}.`;
+}
+
+/**
+ * Keys come from the command line or a file, so they can hold anything. A plain
+ * name (letters, digits, `_`, `$`, `.`, `-`) is printed as is; any other is
+ * written as a JSON string, with the Unicode "Other" characters (control,
+ * format, surrogate, private use, unassigned) and the line and paragraph
+ * separators escaped. That keeps the warning on one line and free of terminal
+ * and bidirectional controls. It does not reveal every blank-looking
+ * character: U+3164, for one, counts as a letter and is printed as is.
+ */
+function printableKey(key: string): string {
+  if (/^[\p{L}\p{N}_$][\p{L}\p{N}_$.-]*$/u.test(key)) return key;
+  return JSON.stringify(key).replace(/[\p{C}\u2028\u2029]/gu, (char) =>
+    char
+      .split('')
+      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
+      .join('')
+  );
 }
 
 function coerceAnswerValue(raw: string): AnswerValue {
