@@ -22,7 +22,7 @@
  * non-TTY stdout all honored), so this file never has to check that.
  */
 import pc from 'picocolors';
-import type { QuestionDefinition, StackfoldPlugin } from '../core/types.js';
+import type { ConstraintRule, QuestionConstraints, QuestionDefinition, StackfoldPlugin } from '../core/types.js';
 
 /** The plugin's display name, falling back to its registry `id`. */
 export function pluginDisplayName(plugin: StackfoldPlugin): string {
@@ -118,6 +118,74 @@ export function formatPluginInfo(plugin: StackfoldPlugin): string[] {
 }
 
 function formatQuestionLine(question: QuestionDefinition): string {
+  const choices = selectChoices(question) ?? [];
+  const choicesPart = choices.length === 0 ? '' : ` [one of: ${choices.join(', ')}]`;
   const defaultPart = question.default === undefined ? '' : ` [default: ${question.default}]`;
-  return `${question.id} (${question.type}): ${question.message}${defaultPart}`;
+  return `${question.id} (${question.type}): ${question.message}${choicesPart}${defaultPart}`;
+}
+
+/** `choices` only mean something on a select question; both presentations read them from here. */
+function selectChoices(question: QuestionDefinition): string[] | undefined {
+  return question.type === 'select' ? question.choices : undefined;
+}
+
+/** One entry of `stackfold list --json`. */
+export interface PluginSummary {
+  id: string;
+  name: string;
+  description: string;
+}
+
+/** The document `stackfold info <stack> --json` prints. */
+export interface PluginDetails extends PluginSummary {
+  details?: string;
+  questions: Omit<QuestionDefinition, 'validate'>[];
+}
+
+/*
+ * The objects below are a public, versioned output format. They are copied
+ * field by field, at every level, so that a field added to the plugin types
+ * never becomes part of that format by accident. Absent optional fields are
+ * left out, never set to `null` or `undefined`.
+ */
+
+export function toPluginSummary(plugin: StackfoldPlugin): PluginSummary {
+  return { id: plugin.id, name: pluginDisplayName(plugin), description: plugin.description };
+}
+
+export function toPluginDetails(plugin: StackfoldPlugin): PluginDetails {
+  const details = plugin.help?.details;
+  return {
+    ...toPluginSummary(plugin),
+    ...(details === undefined ? {} : { details }),
+    questions: plugin.questions().map(toQuestionDetails),
+  };
+}
+
+/** `validate` is a function, so it has no JSON form: `init` is what reports its verdict. */
+function toQuestionDetails(question: QuestionDefinition): Omit<QuestionDefinition, 'validate'> {
+  const choices = selectChoices(question);
+  return {
+    id: question.id,
+    message: question.message,
+    type: question.type,
+    ...(choices === undefined ? {} : { choices: [...choices] }),
+    ...(question.default === undefined ? {} : { default: question.default }),
+    ...(question.constraints === undefined ? {} : { constraints: copyConstraints(question.constraints) }),
+  };
+}
+
+function copyConstraints({ trim, minLength, maxLength, rules }: QuestionConstraints): QuestionConstraints {
+  return {
+    ...(trim === undefined ? {} : { trim }),
+    ...(minLength === undefined ? {} : { minLength: { value: minLength.value, message: minLength.message } }),
+    ...(maxLength === undefined ? {} : { maxLength: { value: maxLength.value, message: maxLength.message } }),
+    ...(rules === undefined ? {} : { rules: rules.map(copyRule) }),
+  };
+}
+
+function copyRule(rule: ConstraintRule): ConstraintRule {
+  return 'matches' in rule
+    ? { matches: rule.matches, message: rule.message }
+    : { notMatches: rule.notMatches, message: rule.message };
 }

@@ -1,5 +1,6 @@
+import { Command } from 'commander';
 import { describe, expect, it } from 'vitest';
-import { runInfo } from '../../src/cli/commands/info.js';
+import { registerInfoCommand, runInfo } from '../../src/cli/commands/info.js';
 import type { PluginRegistry } from '../../src/core/ports.js';
 import type { StackfoldPlugin } from '../../src/core/types.js';
 
@@ -49,5 +50,72 @@ describe('runInfo', () => {
     expect(stdout).toEqual([]);
     expect(stderr).toEqual(['stackfold info: unknown stack "rails". Run `stackfold list` to see the available stacks.']);
     expect(listCalls).toBe(0);
+  });
+});
+
+describe('info --json', () => {
+  const plugin: StackfoldPlugin = {
+    ...fakePlugin('fake', 'fake description', { name: 'Fake Stack', details: 'More prose.' }),
+    questions: () => [
+      { id: 'flavor', message: 'Flavor', type: 'select', choices: ['a', 'b'], default: 'a', validate: () => true },
+    ],
+  };
+  const registry: PluginRegistry = {
+    resolve: async (id) => (id === 'fake' ? plugin : undefined),
+    list: async () => [plugin],
+  };
+
+  it('writes one JSON document describing the plugin and returns 0', async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+
+    const code = await runInfo(
+      'fake',
+      { registry, stdout: (l) => stdout.push(l), stderr: (l) => stderr.push(l) },
+      { json: true }
+    );
+
+    expect(code).toBe(0);
+    expect(stdout).toHaveLength(1);
+    expect(JSON.parse(stdout[0]!)).toEqual({
+      id: 'fake',
+      name: 'Fake Stack',
+      description: 'fake description',
+      details: 'More prose.',
+      questions: [{ id: 'flavor', message: 'Flavor', type: 'select', choices: ['a', 'b'], default: 'a' }],
+    });
+    expect(stderr).toEqual([]);
+  });
+
+  it('keeps the stderr message and exit code of an unknown stack, with nothing on stdout', async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+
+    const code = await runInfo(
+      'rails',
+      { registry, stdout: (l) => stdout.push(l), stderr: (l) => stderr.push(l) },
+      { json: true }
+    );
+
+    expect(code).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(stderr).toEqual(['stackfold info: unknown stack "rails". Run `stackfold list` to see the available stacks.']);
+  });
+
+  it('is wired to the --json flag of the command', async () => {
+    const stdout: string[] = [];
+    const program = new Command();
+    program.exitOverride();
+    registerInfoCommand(program, { registry, stdout: (l) => stdout.push(l), stderr: () => {} });
+    const previousExitCode = process.exitCode;
+
+    try {
+      await program.parseAsync(['info', 'fake', '--json'], { from: 'user' });
+      expect(process.exitCode).toBe(0);
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+
+    expect(JSON.parse(stdout.join('\n'))).toMatchObject({ id: 'fake' });
   });
 });

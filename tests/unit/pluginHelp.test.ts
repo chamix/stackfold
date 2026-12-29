@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { formatPluginInfo, formatPluginListEntry, pluginDisplayName } from '../../src/cli/pluginHelp.js';
+import {
+  formatPluginInfo,
+  formatPluginListEntry,
+  pluginDisplayName,
+  toPluginDetails,
+  toPluginSummary,
+} from '../../src/cli/pluginHelp.js';
 import type { QuestionDefinition, StackfoldPlugin } from '../../src/core/types.js';
 
 function fakePlugin(overrides: Partial<StackfoldPlugin> & { id: string; description: string }): StackfoldPlugin {
@@ -108,5 +114,147 @@ describe('formatPluginInfo', () => {
   it('omits the questions section entirely when there are none', () => {
     const plugin = fakePlugin({ id: 'fake', description: 'fake description' });
     expect(formatPluginInfo(plugin)).not.toContain('Questions:');
+  });
+
+  it('shows every choice of a select question, before its default', () => {
+    const questions: QuestionDefinition[] = [
+      { id: 'flavor', message: 'Flavor', type: 'select', choices: ['a', 'b', 'c'], default: 'b' },
+      { id: 'size', message: 'Size', type: 'select', choices: ['small', 'large'] },
+    ];
+    const plugin = fakePlugin({ id: 'fake', description: 'fake description', questions: () => questions });
+
+    expect(formatPluginInfo(plugin).slice(-2)).toEqual([
+      '  flavor (select): Flavor [one of: a, b, c] [default: b]',
+      '  size (select): Size [one of: small, large]',
+    ]);
+  });
+
+  it('shows no choices part when there is nothing to choose from', () => {
+    const questions: QuestionDefinition[] = [
+      { id: 'none', message: 'None', type: 'select' },
+      { id: 'empty', message: 'Empty', type: 'select', choices: [] },
+      { id: 'text', message: 'Text', type: 'input', choices: ['ignored'] },
+    ];
+    const plugin = fakePlugin({ id: 'fake', description: 'fake description', questions: () => questions });
+
+    expect(formatPluginInfo(plugin).slice(-3)).toEqual([
+      '  none (select): None',
+      '  empty (select): Empty',
+      '  text (input): Text',
+    ]);
+  });
+});
+
+describe('toPluginSummary', () => {
+  it('has exactly id, name and description', () => {
+    const plugin = fakePlugin({ id: 'fake', description: 'desc', help: { name: 'Fake Stack', details: 'More.' } });
+    expect(toPluginSummary(plugin)).toStrictEqual({ id: 'fake', name: 'Fake Stack', description: 'desc' });
+  });
+
+  it('falls back to the id as the name', () => {
+    const plugin = fakePlugin({ id: 'fake', description: 'desc' });
+    expect(toPluginSummary(plugin)).toStrictEqual({ id: 'fake', name: 'fake', description: 'desc' });
+  });
+});
+
+describe('toPluginDetails', () => {
+  // toStrictEqual tells an omitted field from one that is present but undefined.
+  it('omits every optional field that is absent', () => {
+    const plugin = fakePlugin({
+      id: 'fake',
+      description: 'desc',
+      questions: () => [{ id: 'appName', message: 'Name', type: 'input' }],
+    });
+
+    expect(toPluginDetails(plugin)).toStrictEqual({
+      id: 'fake',
+      name: 'fake',
+      description: 'desc',
+      questions: [{ id: 'appName', message: 'Name', type: 'input' }],
+    });
+  });
+
+  it('has an empty questions list when the plugin asks nothing', () => {
+    expect(toPluginDetails(fakePlugin({ id: 'fake', description: 'desc' })).questions).toStrictEqual([]);
+  });
+
+  it('copies details, choices, falsy defaults and every kind of constraint', () => {
+    const questions: QuestionDefinition[] = [
+      { id: 'flavor', message: 'Flavor', type: 'select', choices: ['a', 'b'], default: 'b' },
+      { id: 'flag', message: 'Flag?', type: 'confirm', default: false },
+      { id: 'author', message: 'Author', type: 'input', default: '' },
+      {
+        id: 'appName',
+        message: 'Name',
+        type: 'input',
+        constraints: {
+          trim: true,
+          minLength: { value: 1, message: 'too short' },
+          maxLength: { value: 9, message: 'too long' },
+          rules: [
+            { matches: '^[a-z]', message: 'start with a letter' },
+            { notMatches: '\\.$', message: 'no final dot' },
+          ],
+        },
+      },
+      { id: 'partial', message: 'Partial', type: 'input', constraints: { minLength: { value: 0, message: 'm' } } },
+    ];
+    const plugin = fakePlugin({
+      id: 'fake',
+      description: 'desc',
+      help: { name: 'Fake Stack', details: 'More prose.' },
+      questions: () => questions,
+    });
+
+    expect(toPluginDetails(plugin)).toStrictEqual({
+      id: 'fake',
+      name: 'Fake Stack',
+      description: 'desc',
+      details: 'More prose.',
+      questions,
+    });
+  });
+
+  it('never lets an undeclared field or validate through, at any level', () => {
+    const question = {
+      id: 'appName',
+      message: 'Name',
+      type: 'input',
+      validate: () => true,
+      internal: 1,
+      constraints: {
+        internal: 2,
+        minLength: { value: 1, message: 'm', internal: 3 },
+        rules: [{ matches: 'x', message: 'm', internal: 4 }],
+      },
+    } as unknown as QuestionDefinition;
+    const plugin = {
+      ...fakePlugin({ id: 'fake', description: 'desc', questions: () => [question] }),
+      internal: 5,
+    } as StackfoldPlugin;
+
+    expect(toPluginDetails(plugin)).toStrictEqual({
+      id: 'fake',
+      name: 'fake',
+      description: 'desc',
+      questions: [
+        {
+          id: 'appName',
+          message: 'Name',
+          type: 'input',
+          constraints: { minLength: { value: 1, message: 'm' }, rules: [{ matches: 'x', message: 'm' }] },
+        },
+      ],
+    });
+  });
+
+  it('agrees with the text output: choices only on a select question', () => {
+    const plugin = fakePlugin({
+      id: 'fake',
+      description: 'desc',
+      questions: () => [{ id: 'text', message: 'Text', type: 'input', choices: ['ignored'] }],
+    });
+
+    expect(toPluginDetails(plugin).questions).toStrictEqual([{ id: 'text', message: 'Text', type: 'input' }]);
   });
 });
