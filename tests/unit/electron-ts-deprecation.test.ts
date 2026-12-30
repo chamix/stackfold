@@ -220,7 +220,7 @@ describe('other 4 built-ins — list/info text stays byte-identical (I2/I3: no c
       'Plugin Builder (plugin-builder)',
       'Scaffolds a new stackfold plugin inside a stackfold repository checkout and registers it in the CLI.',
       '',
-      'Generates a new plugin as a TypeScript scaffold.ts plus sibling .hbs templates under src/plugins/<pluginId>/, compiles its scaffold.json with `stackfold scaffold synth`, and registers it in src/cli/index.ts. Run from the root of a stackfold checkout. For a standalone plugin that needs no checkout, use `plugin-scaffold` instead.',
+      'Generates a new plugin as a TypeScript scaffold.ts plus sibling .hbs templates under src/plugins/<pluginId>/, compiles its scaffold.json with `stackfold scaffold synth`, and registers it in src/cli/index.ts. Run `stackfold init plugin-builder src/plugins --force` from the root of a stackfold checkout with its dependencies installed. `--force` is needed because src/plugins already holds the other plugins; existing files there are never overwritten. For a standalone plugin that needs no checkout, use `plugin-scaffold` instead.',
       '',
       'Questions:',
       '  pluginId (input): Plugin id (kebab-case, e.g. "my-cool-plugin") [default: my-plugin]',

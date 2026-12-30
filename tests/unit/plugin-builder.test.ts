@@ -60,6 +60,13 @@ describe('plugin-builder — its own ScaffoldDefinition (D-A, Task 042)', () => 
     expect(plugin.help?.name).toBe('Plugin Builder');
   });
 
+  // The one form that works: files land in `<directory>/<pluginId>/`, the synth hook looks in `src/plugins/<pluginId>`,
+  // and `src/plugins` is never empty.
+  it('its help gives the exact command to run, directory and --force included', () => {
+    const plugin = compileScaffold(definition as ScaffoldDefinition, new JsonLogicExpressionEvaluator());
+    expect(plugin.help?.details).toContain('`stackfold init plugin-builder src/plugins --force`');
+  });
+
   it('declares exactly the 4 questions, unchanged from v1: pluginId, displayName, description, author', () => {
     const plugin = compileScaffold(definition as ScaffoldDefinition, new JsonLogicExpressionEvaluator());
     expect(plugin.questions().map((q) => q.id)).toEqual(['pluginId', 'displayName', 'description', 'author']);
@@ -142,7 +149,7 @@ const registry = new StaticPluginRegistry([
     }
   }
 
-  it('inserts the shared import line (before the imports anchor) and a pluginId-specific registry entry (before the registry anchor)', async () => {
+  it('inserts a pluginId-specific registry entry before the registry anchor, and nothing else', async () => {
     const ports = fakePorts({ [CLI_PATH]: MOCK_CLI_INDEX });
 
     await runPostInitHooks(ports, ANSWERS);
@@ -152,20 +159,18 @@ const registry = new StaticPluginRegistry([
       `import { StaticPluginRegistry } from '../infra/pluginLoader.js';
 // stackfold-plugin-imports:start
 import { electronTsPlugin } from '../plugins/electron-ts/index.js';
-import { compileScaffold } from '../core/authoring.js';
-import { JsonLogicExpressionEvaluator } from '../infra/expressionEvaluator.js';
 // stackfold-plugin-imports:end
 
 const registry = new StaticPluginRegistry([
   electronTsPlugin,
-  compileScaffold((await import('../plugins/my-cool-plugin/scaffold.json', { with: { type: 'json' } })).default, expressionEvaluator),
+  compileScaffold((await import('../plugins/my-cool-plugin/scaffold.json', { with: { type: 'json' } })).default as ScaffoldDefinition, expressionEvaluator),
   // stackfold-plugin-registry:end
 ]);
 `
     );
   });
 
-  it('is idempotent: re-running the registration for the same pluginId does not duplicate either insertion', async () => {
+  it('is idempotent: re-running the registration for the same pluginId does not duplicate the registry entry', async () => {
     const ports = fakePorts({ [CLI_PATH]: MOCK_CLI_INDEX });
 
     await runPostInitHooks(ports, ANSWERS);
@@ -189,6 +194,33 @@ const registry = new StaticPluginRegistry([
     expect(patched?.match(/compileScaffold\(\(await import/g)).toHaveLength(2);
   });
 
+  // The real file, not the mock above: its own imports and its `expressionEvaluator` are what the registry entry relies
+  // on, and a second import of the same name would clash with them (TS2300). Only the in-memory copy is patched.
+  it('leaves the real src/cli/index.ts declaring every name the registry entries use, each import exactly once', async () => {
+    const realCliIndex = readFileSync(new URL('../../src/cli/index.ts', import.meta.url), 'utf8');
+    const ports = fakePorts({ [CLI_PATH]: realCliIndex });
+
+    await runPostInitHooks(ports, ANSWERS);
+    await runPostInitHooks(ports, { ...ANSWERS, pluginId: 'another-plugin' });
+
+    const patched = (await ports.fileWriter.readFile(CLI_PATH))!;
+    expect(patched).toContain("'../plugins/another-plugin/scaffold.json'");
+    const { statements } = ts.createSourceFile(CLI_PATH, patched, ts.ScriptTarget.Latest);
+    const importedNames = statements.filter(ts.isImportDeclaration).flatMap(({ importClause }) => {
+      const bindings = importClause?.namedBindings;
+      return bindings && ts.isNamedImports(bindings) ? bindings.elements.map((element) => element.name.text) : [];
+    });
+    expect(importedNames.filter((name, index) => importedNames.indexOf(name) !== index)).toEqual([]);
+    expect(importedNames).toEqual(
+      expect.arrayContaining(['compileScaffold', 'ScaffoldDefinition', 'JsonLogicExpressionEvaluator'])
+    );
+    const topLevelVariables = statements
+      .filter(ts.isVariableStatement)
+      .flatMap(({ declarationList }) => declarationList.declarations)
+      .flatMap(({ name }) => (ts.isIdentifier(name) ? [name.text] : []));
+    expect(topLevelVariables).toContain('expressionEvaluator');
+  });
+
   it('throws loudly (never guessing an insertion point) when src/cli/index.ts is missing the registry anchor', async () => {
     const noAnchor = MOCK_CLI_INDEX.replace('  // stackfold-plugin-registry:end\n', '');
     const ports = fakePorts({ [CLI_PATH]: noAnchor });
@@ -205,7 +237,7 @@ const registry = new StaticPluginRegistry([
 
 // New (Task 042, D-C's edge-case invariant — "El synth real condiciona el
 // registro"): the *order* of plugin-builder's postInit hooks — runHookCommand
-// first, both patchFile steps after — is the entire mechanism that keeps a
+// first, the patchFile step after — is the entire mechanism that keeps a
 // failed synth from ever leaving src/cli/index.ts patched to import a
 // scaffold.json that was never written. No new error-handling code is being
 // tested here: `runHooks()` (core/orchestrator.ts) already aborts on the
@@ -227,7 +259,7 @@ const registry = new StaticPluginRegistry([
 ]);
 `;
 
-  it("aborts before either patchFile step runs when runHookCommand's underlying process call throws", async () => {
+  it("aborts before the patchFile step runs when runHookCommand's underlying process call throws", async () => {
     const ports = fakePorts({ [CLI_PATH]: MOCK_CLI_INDEX });
     ports.processRunner = {
       async run() {
@@ -246,7 +278,7 @@ const registry = new StaticPluginRegistry([
       })()
     ).rejects.toThrow(/scaffold synth failed/);
 
-    // Neither patchFile step ever ran: the file is byte-for-byte unchanged.
+    // The patchFile step never ran: the file is byte-for-byte unchanged.
     expect(await ports.fileWriter.readFile(CLI_PATH)).toBe(MOCK_CLI_INDEX);
   });
 });

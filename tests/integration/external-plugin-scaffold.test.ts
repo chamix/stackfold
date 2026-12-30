@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { runPluginList, runPluginRegister, runPluginUnregister, type PluginCommandDependencies } from '../../src/cli/commands/plugin.js';
 import { runList } from '../../src/cli/commands/list.js';
 import { runInit, type InitCommandDependencies } from '../../src/cli/commands/init.js';
@@ -22,12 +22,11 @@ import pluginScaffoldDefinition from '../../src/plugins/plugin-scaffold/scaffold
 /**
  * Split out of `external-plugin-registration.test.ts` (ARCH-003 follow-up,
  * Windows EBUSY fix -- see the big comment inside the test below for the
- * full root-cause history). This is the one test from that original file
- * heavy enough -- a real `dist/` + `zod` copy, a real isolated `node`
- * subprocess for `scaffold synth` -- to deserve its own file and its own
- * generous per-test timeout, instead of sharing blast radius and slowing
- * down the three lighter hand-written-`scaffold.json` tests that stayed
- * behind in the original file.
+ * full root-cause history). These tests are heavy enough -- a real copy of
+ * the built package, real isolated `node` subprocesses for `scaffold synth`
+ * -- to deserve their own file and their own generous per-test timeout,
+ * instead of sharing blast radius and slowing down the three lighter
+ * hand-written-`scaffold.json` tests that stayed behind in the original file.
  *
  * This repo's own root -- so a `scaffold.ts` generated into an arbitrary
  * tmpdir (outside this repo entirely) can really resolve `import ... from
@@ -36,12 +35,15 @@ import pluginScaffoldDefinition from '../../src/plugins/plugin-scaffold/scaffold
  * walk finds, resolved through the real `package.json` "exports" map
  * (ARCH-003 Decision 2), against the real built `dist/` -- requires
  * `npm run build` to have run at least once (same precondition
- * `scripts/e2e-plugin-scaffold-playground.mjs` has, just via a symlink
+ * `scripts/e2e-plugin-scaffold-playground.mjs` has, just via a plain copy
  * instead of a full `npm pack`+install, since this is the fast
  * integration tier, not that script's slow real-tarball acceptance tier).
  */
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const execFileAsync = promisify(execFile);
+
+/** Source maps and type declarations: neither Node nor `tsx` loads them. */
+const NOT_LOADED_AT_RUNTIME = /\.(?:map|d\.[cm]?ts)$/;
 
 /**
  * Installs just enough of a real `node_modules/stackfold` for the
@@ -49,7 +51,7 @@ const execFileAsync = promisify(execFile);
  * plugin-scaffold-generated `scaffold.ts` to resolve from an arbitrary
  * `installDir` -- a minimal `package.json` carrying only the real
  * "exports" map (ARCH-003 Decision 2), plus a real *copy* of the actually
- * built `dist/authoring/` output. A copy, not a symlink/junction to this
+ * built `dist/` output. A copy, not a symlink/junction to this
  * live, currently-running repo: two separate real Windows runs each hit a
  * different `EBUSY`/cleanup failure tied to the junction that no amount
  * of retry tuning resolved. A plain copied directory has no link to
@@ -66,6 +68,11 @@ const execFileAsync = promisify(execFile);
  * `scaffold.ts` fixture that reaches `mountFragment`/`composeFragments`
  * would otherwise fail to resolve `handlebars` from inside the copied
  * `node_modules/stackfold/dist` tree.
+ *
+ * Copying many small files is by far the slowest part of these tests, so it
+ * happens once for the whole file and leaves out what never runs: source
+ * maps, type declarations, and `zod/src`, which zod's own "exports" reach
+ * only through its `@zod/source` condition, never set here.
  */
 async function installStackfoldAuthoringPackage(installDir: string): Promise<void> {
   const pkgDir = join(installDir, 'node_modules', 'stackfold');
@@ -73,17 +80,32 @@ async function installStackfoldAuthoringPackage(installDir: string): Promise<voi
   // The real "exports" map, not a copy of it: a subpath missing there must fail here too.
   const { exports } = JSON.parse(await readFile(join(REPO_ROOT, 'package.json'), 'utf8')) as { exports: unknown };
   await writeFile(join(pkgDir, 'package.json'), JSON.stringify({ name: 'stackfold', type: 'module', exports }), 'utf8');
-  await cp(join(REPO_ROOT, 'dist'), join(pkgDir, 'dist'), { recursive: true });
-  await cp(join(REPO_ROOT, 'node_modules', 'zod'), join(installDir, 'node_modules', 'zod'), { recursive: true });
-  await cp(join(REPO_ROOT, 'node_modules', 'handlebars'), join(installDir, 'node_modules', 'handlebars'), { recursive: true });
+  const zodSources = join(REPO_ROOT, 'node_modules', 'zod', 'src');
+  const filter = (source: string) => source !== zodSources && !NOT_LOADED_AT_RUNTIME.test(source);
+  await cp(join(REPO_ROOT, 'dist'), join(pkgDir, 'dist'), { recursive: true, filter });
+  for (const dependency of ['zod', 'handlebars']) {
+    await cp(join(REPO_ROOT, 'node_modules', dependency), join(installDir, 'node_modules', dependency), { recursive: true, filter });
+  }
 }
 
+/**
+ * Imports `specifier` from `dir` in plain Node and returns the file it resolved to. Without the CLI on purpose:
+ * its fallback to its own stackfold would hide a package, or a subpath of the "exports" map, that is missing.
+ */
+async function importInPlainNode(specifier: string, dir: string): Promise<string> {
+  const script = `await import('${specifier}'); console.log(import.meta.resolve('${specifier}'));`;
+  const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script], { cwd: dir, encoding: 'utf8' });
+  return fileURLToPath(stdout.trim());
+}
+
+/** A new temporary directory, as the long path a child process reports (Windows may hand out an 8.3 short one). */
+async function makeTempRoot(): Promise<string> {
+  return realpathSync.native(await mkdtemp(join(tmpdir(), 'stackfold-external-plugin-scaffold-')));
+}
+
+/** Each test's own directory: everything a test writes, the project config included, stays in it. */
 let projectDir: string;
 const evaluator = new JsonLogicExpressionEvaluator();
-
-beforeEach(async () => {
-  projectDir = await mkdtemp(join(tmpdir(), 'stackfold-external-plugin-scaffold-'));
-});
 
 afterEach(async () => {
   await removeWithRetry(projectDir);
@@ -119,6 +141,24 @@ function compositeRegistry() {
 }
 
 describe('external plugin — plugin-scaffold-authored (ARCH-003 follow-up)', () => {
+  // The installed package, shared by these tests and only read by them. Each project directory sits below it, so Node
+  // finds this `node_modules` by walking up, as it does from a subdirectory of any real project.
+  let packageRoot: string;
+  const ownCopyOf = (...path: string[]) => join(packageRoot, 'node_modules', 'stackfold', 'dist', ...path);
+
+  beforeAll(async () => {
+    packageRoot = await makeTempRoot();
+    await installStackfoldAuthoringPackage(packageRoot);
+  }, 60000);
+
+  afterAll(async () => {
+    await removeWithRetry(packageRoot);
+  }, 60000);
+
+  beforeEach(async () => {
+    projectDir = await mkdtemp(join(packageRoot, 'project-'));
+  });
+
   it(
     'plugin-scaffold generates a standalone, no-checkout plugin that can itself be registered and unregistered',
     async () => {
@@ -213,7 +253,6 @@ describe('external plugin — plugin-scaffold-authored (ARCH-003 follow-up)', ()
 
       const initStdout: string[] = [];
       const initStderr: string[] = [];
-      await installStackfoldAuthoringPackage(projectDir);
 
       // `plugin-scaffold` is a built-in, so unlike the other tests in this
       // file (which deliberately test against zero built-ins), this one
@@ -264,6 +303,7 @@ describe('external plugin — plugin-scaffold-authored (ARCH-003 follow-up)', ()
       const scaffoldTsPath = join(targetDir, 'scaffold.ts');
       const scaffoldJsonPath = join(targetDir, 'scaffold.json');
       await expect(readFile(scaffoldTsPath, 'utf8')).resolves.toContain(`id: '${pluginId}'`);
+      await expect(importInPlainNode('stackfold/authoring', targetDir)).resolves.toBe(ownCopyOf('authoring', 'index.js'));
       const scaffoldJson = JSON.parse(await readFile(scaffoldJsonPath, 'utf8')) as { id: string; $synth?: unknown };
       expect(scaffoldJson.id).toBe(pluginId);
 
@@ -276,8 +316,8 @@ describe('external plugin — plugin-scaffold-authored (ARCH-003 follow-up)', ()
 
       // No special early removal needed anymore: `node_modules/stackfold`
       // is now a plain copied directory (see `installStackfoldAuthoringPackage`'s
-      // own comment), not a junction -- the shared `afterEach` below
-      // handles it like any other file under `projectDir`.
+      // own comment), not a junction -- the `afterAll` above removes it like
+      // any other file.
 
       // Register the plugin-scaffold-authored plugin for real.
       const registerDeps = pluginDeps();
@@ -307,9 +347,8 @@ describe('external plugin — plugin-scaffold-authored (ARCH-003 follow-up)', ()
       expect(listStdoutAfter.join('\n')).not.toContain(pluginId);
 
     },
-    // Real fs copies (`dist/` + `zod`) + a real `synth` pass; generous since
-    // observed to vary meaningfully by environment I/O (1.3s-12.5s across
-    // runs on the same machine).
+    // A real `synth` pass in a child process; generous since it varies
+    // meaningfully with the load on the machine.
     60000
   );
 
@@ -340,7 +379,6 @@ describe('external plugin — plugin-scaffold-authored (ARCH-003 follow-up)', ()
       const authorDir = join(projectDir, pluginId);
       const outputDir = join(projectDir, 'fragment-demo-output');
 
-      await installStackfoldAuthoringPackage(projectDir);
       await mkdir(authorDir, { recursive: true });
 
       // `scaffoldSynth.ts`'s own header comment documents the precondition:
@@ -384,6 +422,8 @@ export default defineScaffold({
 });
 `;
       await writeFile(join(authorDir, 'scaffold.ts'), scaffoldTs, 'utf8');
+
+      await expect(importInPlainNode('stackfold/authoring', authorDir)).resolves.toBe(ownCopyOf('authoring', 'index.js'));
 
       // Real `node` child process running this repo's own built CLI — same
       // reasoning as the hybrid runner above (a real `stackfold scaffold
@@ -446,7 +486,6 @@ export default defineScaffold({
       const authorDir = join(projectDir, pluginId);
       const outputDir = join(projectDir, 'official-fragments-output');
 
-      await installStackfoldAuthoringPackage(projectDir);
       await mkdir(authorDir, { recursive: true });
       await writeFile(join(authorDir, 'package.json'), JSON.stringify({ name: pluginId, private: true, type: 'module' }), 'utf8');
       await writeFile(
@@ -474,8 +513,7 @@ export default defineScaffold({
       );
 
       const realProcessRunner = new ExecaProcessRunner();
-      // Plain Node, without the CLI: its fallback would hide a subpath missing from the "exports" map.
-      await realProcessRunner.run('node', ['--input-type=module', '-e', "await import('stackfold/fragments');"], { cwd: authorDir });
+      await expect(importInPlainNode('stackfold/fragments', authorDir)).resolves.toBe(ownCopyOf('authoring', 'fragments', 'index.js'));
       await realProcessRunner.run('node', [join(REPO_ROOT, 'dist', 'cli', 'index.js'), 'scaffold', 'synth', authorDir]);
 
       const registerDeps = pluginDeps();
@@ -510,6 +548,13 @@ export default defineScaffold({
     },
     60000
   );
+});
+
+describe('external plugin — no stackfold of its own', () => {
+  // Outside the shared package root above: below it, these plugins would find that copy instead of the CLI's stackfold.
+  beforeEach(async () => {
+    projectDir = await makeTempRoot();
+  });
 
   it(
     'a scaffold.ts that uses the running CLI\'s own stackfold can mount fragments under ordinary namespaces the built-ins might also want',
@@ -546,6 +591,10 @@ export default defineScaffold({
 `,
         'utf8'
       );
+      await expect(importInPlainNode('stackfold/authoring', authorDir)).rejects.toMatchObject({
+        stderr: expect.stringContaining("Cannot find package 'stackfold'"),
+      });
+
       const env = { ...process.env, HOME: projectDir, USERPROFILE: projectDir };
       const cli = (...args: string[]) =>
         execFileAsync(process.execPath, [join(REPO_ROOT, 'dist', 'cli', 'index.js'), ...args], { cwd: projectDir, env, encoding: 'utf8' });

@@ -481,12 +481,17 @@ If you're extending *stackfold itself* — adding a new built-in plugin to
 this repo's own source tree — use `plugin-builder` instead:
 
 ```bash
-stackfold init plugin-builder   # from a checkout of this repo
+stackfold init plugin-builder src/plugins --force
 ```
 
-It scaffolds a new built-in plugin under `src/plugins/<id>/` the same
-way, but registers it by patching `src/cli/index.ts` directly — which is
-why it only works inside a checkout.
+Run it from the root of a checkout with its dependencies installed.
+`src/plugins` is the parent directory, so the plugin lands in
+`src/plugins/<pluginId>/`; `--force` is needed because that directory
+already holds the other plugins, and existing files are never overwritten.
+
+Like `plugin-scaffold`, it generates a `scaffold.ts` plus sibling `.hbs`
+templates, but it registers the plugin by adding one registry line to
+`src/cli/index.ts` — which is why it only works inside a checkout.
 
 Under the hood, a scaffold author describes a plugin declaratively:
 `questions` (optionally with `when` conditions and `deriveAnswer` steps
