@@ -129,6 +129,17 @@ describe('node-http-api-stackfold — its own ScaffoldDefinition compiles', () =
     expect(content).toMatch(/if \[ -f package-lock\.json \]; then npm ci --omit=dev; else npm install --omit=dev; fi/);
   });
 
+  it('README asks for the same Node major version as package.json engines.node', () => {
+    const plugin = buildPlugin();
+    const blueprint = plugin.buildBlueprint({ ...BASE_ANSWERS, cors: false, docker: false, exampleResource: false });
+    const contentOf = (path: string) => String(blueprint.files.find((f) => f.path === path)?.content);
+    const { engines } = JSON.parse(contentOf('package.json')) as { engines: { node: string } };
+    const enginesMajor = /^>=(\d+)/.exec(engines.node)?.[1];
+    const readmeMajor = /Node\.js (\d+) or newer/.exec(contentOf('README.md'))?.[1];
+    expect(enginesMajor).toBeDefined();
+    expect(readmeMajor).toBe(enginesMajor);
+  });
+
   // validate() derived from the declarative constraints.
   describe('derived validate() from declarative constraints', () => {
     it('projectName: rejects non-lowercase-npm-style names, accepts valid ones', () => {
