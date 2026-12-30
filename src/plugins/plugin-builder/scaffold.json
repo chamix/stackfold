@@ -3,7 +3,7 @@
   "description": "Scaffolds a new stackfold plugin inside a stackfold repository checkout and registers it in the CLI.",
   "help": {
     "name": "Plugin Builder",
-    "details": "Generates a new plugin as a TypeScript scaffold.ts plus sibling .hbs templates under src/plugins/<pluginId>/, compiles its scaffold.json with `stackfold scaffold synth`, and registers it in src/cli/index.ts. Run from the root of a stackfold checkout. For a standalone plugin that needs no checkout, use `plugin-scaffold` instead."
+    "details": "Generates a new plugin as a TypeScript scaffold.ts plus sibling .hbs templates under src/plugins/<pluginId>/, compiles its scaffold.json with `stackfold scaffold synth`, and registers it in src/cli/index.ts. Run `stackfold init plugin-builder src/plugins --force` from the root of a stackfold checkout with its dependencies installed. `--force` is needed because src/plugins already holds the other plugins; existing files there are never overwritten. For a standalone plugin that needs no checkout, use `plugin-scaffold` instead."
   },
   "questions": [
     {
@@ -174,20 +174,6 @@
         "action": "patchFile",
         "params": {
           "path": "src/cli/index.ts",
-          "anchor": "// stackfold-plugin-imports:end",
-          "insert": {
-            "cat": [
-              "import { compileScaffold } from '../core/authoring.js';\n",
-              "import { JsonLogicExpressionEvaluator } from '../infra/expressionEvaluator.js';\n"
-            ]
-          },
-          "position": "before"
-        }
-      },
-      {
-        "action": "patchFile",
-        "params": {
-          "path": "src/cli/index.ts",
           "anchor": "// stackfold-plugin-registry:end",
           "insert": {
             "cat": [
@@ -195,7 +181,7 @@
               {
                 "var": "pluginId"
               },
-              "/scaffold.json', { with: { type: 'json' } })).default, expressionEvaluator),\n"
+              "/scaffold.json', { with: { type: 'json' } })).default as ScaffoldDefinition, expressionEvaluator),\n"
             ]
           },
           "position": "before"

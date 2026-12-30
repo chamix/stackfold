@@ -43,8 +43,9 @@
  * still always loaded as JSON when registering that plugin — it has no TS
  * factory/validate concerns of its own, so JSON is fine there.)
  *
- * Intended to be run from the root of a stackfold checkout — targeting
- * `src/plugins/<pluginId>` — since its whole point (purpose #3 of the
+ * Intended to be run from the root of a stackfold checkout, as `stackfold
+ * init plugin-builder src/plugins --force` (the files land in
+ * `src/plugins/<pluginId>/`), since its whole point (purpose #3 of the
  * spec) is extending stackfold itself. The generated files' relative
  * import depths (`../../authoring/builder.js`/`../../core/authoring.js`
  * from the generated plugin's own files, `../plugins/<id>/...` from
@@ -54,8 +55,9 @@
  * shells out to `stackfold scaffold synth src/plugins/<pluginId>` against
  * the real invoking process's cwd (never `targetDir` — see
  * `core/authoring.ts`'s `runHookCommand` header comment); (2) `patchFile`
- * → the shared import line; (3) `patchFile` → the pluginId-specific
- * registry entry. Order is the whole mechanism: `runHooks()`
+ * → the pluginId-specific registry entry. The names that entry uses are
+ * imported by `src/cli/index.ts` itself, which needs them for the
+ * built-ins. Order is the whole mechanism: `runHooks()`
  * (`core/orchestrator.ts`) aborts on the first handler that throws, so a
  * failed synth (a malformed generated `scaffold.ts`, a broken template)
  * never leaves `src/cli/index.ts` patched to import a `scaffold.json` that
@@ -102,8 +104,7 @@ const README_TEMPLATE = loadTemplate(import.meta.dirname, 'templates/readme.md.h
 const SCAFFOLD_TS_TEMPLATE = loadTemplate(import.meta.dirname, 'templates/scaffold.ts.hbs');
 const SCAFFOLD_TEST_TS_TEMPLATE = loadTemplate(import.meta.dirname, 'templates/scaffold.test.ts.hbs');
 
-/** `src/cli/index.ts`'s one-time anchor markers (purely additive — see that file). */
-const IMPORTS_ANCHOR = '// stackfold-plugin-imports:end';
+/** `src/cli/index.ts`'s one-time anchor marker (purely additive — see that file). */
 const REGISTRY_ANCHOR = '// stackfold-plugin-registry:end';
 
 export default defineScaffold({
@@ -115,8 +116,10 @@ export default defineScaffold({
     details:
       'Generates a new plugin as a TypeScript scaffold.ts plus sibling .hbs templates under ' +
       'src/plugins/<pluginId>/, compiles its scaffold.json with `stackfold scaffold synth`, and registers it ' +
-      'in src/cli/index.ts. Run from the root of a stackfold checkout. For a standalone plugin that needs no ' +
-      'checkout, use `plugin-scaffold` instead.',
+      'in src/cli/index.ts. Run `stackfold init plugin-builder src/plugins --force` from the root of a stackfold ' +
+      'checkout with its dependencies installed. `--force` is needed because src/plugins already holds the other ' +
+      'plugins; existing files there are never overwritten. For a standalone plugin that needs no checkout, use ' +
+      '`plugin-scaffold` instead.',
   },
 
   questions: [
@@ -189,7 +192,7 @@ export default defineScaffold({
       // (1) D-C/D-D: synth the just-written scaffold.ts into its canonical
       // scaffold.json, against the real cwd of the invoking process (never
       // `targetDir` — see core/authoring.ts's runHookCommand header
-      // comment). Must run before either patchFile step below.
+      // comment). Must run before the patchFile step below.
       step('runHookCommand', {
         command: 'npx',
         args: [
@@ -208,29 +211,14 @@ export default defineScaffold({
           // `../plugins/<pluginId>/scaffold.js`-shaped paths in dev.
         ],
       }),
-      // (2) Import line: the two symbols the registry-entry step below
-      // needs to compile+register the generated manifest. Not
-      // pluginId-specific — cli/index.ts's own wiring of plugin-builder
-      // itself already adds these, so in practice this step is idempotent
-      // from the very first run; it stays self-healing if that wiring
-      // were ever missing.
-      step('patchFile', {
-        path: 'src/cli/index.ts',
-        anchor: IMPORTS_ANCHOR,
-        insert: {
-          cat: [
-            "import { compileScaffold } from '../core/authoring.js';\n",
-            "import { JsonLogicExpressionEvaluator } from '../infra/expressionEvaluator.js';\n",
-          ],
-        },
-        position: 'before',
-      }),
-      // (3) Registry entry: pluginId-specific — a fresh, unique line per
+      // (2) Registry entry: pluginId-specific — a fresh, unique line per
       // generated plugin. Only reachable once the synth step above has
       // actually produced a real scaffold.json (D-C's edge-case
       // invariant) — a dynamic import() of that JSON manifest, compiled
       // inline via the already-imported compileScaffold()/
-      // expressionEvaluator.
+      // expressionEvaluator. The cast is the one every other JSON entry
+      // there has: without it the file stops type-checking as soon as the
+      // plugin declares a question (its `type` is a plain string in JSON).
       step('patchFile', {
         path: 'src/cli/index.ts',
         anchor: REGISTRY_ANCHOR,
@@ -238,7 +226,7 @@ export default defineScaffold({
           cat: [
             "  compileScaffold((await import('../plugins/",
             { var: 'pluginId' },
-            "/scaffold.json', { with: { type: 'json' } })).default, expressionEvaluator),\n",
+            "/scaffold.json', { with: { type: 'json' } })).default as ScaffoldDefinition, expressionEvaluator),\n",
           ],
         },
         position: 'before',
