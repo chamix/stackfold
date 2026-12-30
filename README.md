@@ -438,9 +438,16 @@ file in a project config (so a committed project config stays portable).
 npm package specifiers are stored as given.
 
 A built-in plugin always wins an id collision against an external one.
-A broken external entry (deleted file, uninstalled package, failed
-validation) is skipped with a warning rather than breaking `list`/`init`
-for everyone else.
+
+If something is broken, built-in stacks still work in `info` and `init`:
+
+- **A plugin** (deleted file, uninstalled package, failed validation):
+  `list` skips it with a warning and exits 0. `info` or `init` on that
+  plugin prints one line on stderr with the plugin and the reason, and
+  exits 1.
+- **A plugin config file** (invalid JSON or wrong structure): `list`, the
+  `plugin` commands that use that file, and `info`/`init` for a stack that
+  isn't built in print one line with the file and the reason, and exit 1.
 
 ## Writing a plugin
 

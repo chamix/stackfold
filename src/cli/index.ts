@@ -14,7 +14,7 @@ import { registerListCommand } from './commands/list.js';
 import { registerPluginCommand } from './commands/plugin.js';
 import { registerScaffoldSynthCommand } from './commands/scaffoldSynth.js';
 import { CompositePluginRegistry } from '../infra/compositePluginRegistry.js';
-import { DynamicPluginRegistry } from '../infra/dynamicPluginRegistry.js';
+import { DynamicPluginRegistry, ExternalPluginError } from '../infra/dynamicPluginRegistry.js';
 import { NodeFileRemover, NodeFileWriter } from '../infra/fs.js';
 import { NativeOpener } from '../infra/open.js';
 import { StaticPluginRegistry } from '../infra/pluginLoader.js';
@@ -156,4 +156,13 @@ registerPluginCommand(program, {
   evaluator: expressionEvaluator,
 });
 
-await program.parseAsync();
+try {
+  await program.parseAsync();
+} catch (err) {
+  // An expected failure in a user's plugin or plugin config needs only its
+  // message. Anything else is a bug and keeps its stack trace.
+  if (!(err instanceof ExternalPluginError)) throw err;
+  // The plugin may have left a timer or a server open before it threw, so exit
+  // explicitly, but only once the message is written: stderr can be a pipe.
+  process.stderr.write(`${err.message}\n`, () => process.exit(1));
+}

@@ -30,14 +30,20 @@ import pluginBuilderDefinition from '../../src/plugins/plugin-builder/scaffold.j
 import pluginScaffoldDefinition from '../../src/plugins/plugin-scaffold/scaffold.js';
 import webAppStackfoldDefinition from '../../src/plugins/web-app-stackfold/scaffold.js';
 
+const originalCwd = process.cwd();
 let root: string;
 
+// `plugin-builder`'s `patchFile` hook writes `src/cli/index.ts` relative to
+// the process cwd. If validation ever stopped rejecting a bad answer, running
+// from the repo root would edit the repo itself, so every test runs from `root`.
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'stackfold-builtin-validation-runtime-'));
+  process.chdir(root);
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  process.chdir(originalCwd);
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const evaluator = new JsonLogicExpressionEvaluator();
