@@ -265,6 +265,39 @@ function toMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/**
+ * An expected failure in something the user registered or wrote: an external
+ * plugin that does not load, or a plugin config that cannot be used. Its
+ * message is complete and fits on one line, so `cli/index.ts` prints it
+ * without a stack trace; the original error is the `cause`.
+ */
+export class ExternalPluginError extends Error {
+  override readonly name = 'ExternalPluginError';
+
+  constructor(message: string, cause: unknown) {
+    super(message.replace(/\s*[\r\n]+\s*/g, ' ').trim(), { cause });
+  }
+}
+
+function pluginLoadError({ id, entry }: ResolvedEntry, cause: unknown): ExternalPluginError {
+  return new ExternalPluginError(
+    `stackfold: external plugin "${id}" (${entry.source}) is registered but failed to load: ${toMessage(cause)}`,
+    cause
+  );
+}
+
+/** Names `filepath` only when the original message doesn't already. */
+function configReadError(filepath: string, cause: unknown): ExternalPluginError {
+  const reason = toMessage(cause);
+  const subject = reason.includes(filepath) ? 'the plugin config' : `"${filepath}"`;
+  return new ExternalPluginError(`stackfold: failed to read ${subject}: ${reason}`, cause);
+}
+
+/** cosmiconfig sets `filepath` on the errors its loaders throw. */
+function failedFilepath(err: unknown): string | undefined {
+  return err instanceof Error && 'filepath' in err && typeof err.filepath === 'string' ? err.filepath : undefined;
+}
+
 async function findExistingFilepath(level: PluginConfigLevel, cwd: string): Promise<string | undefined> {
   if (level === 'global') {
     try {
@@ -272,14 +305,21 @@ async function findExistingFilepath(level: PluginConfigLevel, cwd: string): Prom
       return GLOBAL_CONFIG_PATH;
     } catch (err) {
       if (isEnoent(err)) return undefined;
-      throw err;
+      throw configReadError(GLOBAL_CONFIG_PATH, err);
     }
   }
 
-  const explorer = cosmiconfig(PLUGIN_CONFIG_MODULE_NAME, { searchStrategy: 'project' });
-  const result = await explorer.search(cwd);
-  if (!result || result.isEmpty) return undefined;
-  return result.filepath;
+  try {
+    // Inside the `try`: creating the explorer already reads the cwd's package.json.
+    const explorer = cosmiconfig(PLUGIN_CONFIG_MODULE_NAME, { searchStrategy: 'project' });
+    const result = await explorer.search(cwd);
+    if (!result || result.isEmpty) return undefined;
+    return result.filepath;
+  } catch (err) {
+    const filepath = failedFilepath(err);
+    if (filepath !== undefined) throw configReadError(filepath, err);
+    throw new ExternalPluginError(`stackfold: failed to look for a plugin config from "${cwd}": ${toMessage(err)}`, err);
+  }
 }
 
 async function resolveWriteFilepath(level: PluginConfigLevel, cwd: string): Promise<string> {
@@ -297,19 +337,22 @@ async function readEntries(filepath: string): Promise<Record<string, PluginConfi
     text = await readFile(filepath, 'utf8');
   } catch (err) {
     if (isEnoent(err)) return {};
-    throw new Error(`stackfold: failed to read "${filepath}": ${toMessage(err)}`);
+    throw configReadError(filepath, err);
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch (err) {
-    throw new Error(`stackfold: "${filepath}" is not valid JSON: ${toMessage(err)}`);
+    throw new ExternalPluginError(`stackfold: "${filepath}" is not valid JSON: ${toMessage(err)}`, err);
   }
 
   const result = pluginsFileSchema.safeParse(parsed);
   if (!result.success) {
-    throw new Error(`stackfold: "${filepath}" has an invalid plugin-config shape: ${formatZodIssues(result.error)}`);
+    throw new ExternalPluginError(
+      `stackfold: "${filepath}" has an invalid plugin-config shape: ${formatZodIssues(result.error)}`,
+      result.error
+    );
   }
   return { ...(result.data.plugins ?? {}) };
 }
@@ -398,7 +441,11 @@ export class DynamicPluginRegistry implements PluginRegistry {
     const entries = await this.#resolveEntries();
     const resolved = entries.get(id);
     if (!resolved) return undefined;
-    return this.#materialize(resolved);
+    try {
+      return await this.#materialize(resolved);
+    } catch (err) {
+      throw pluginLoadError(resolved, err);
+    }
   }
 
   async list(): Promise<StackfoldPlugin[]> {
@@ -409,10 +456,7 @@ export class DynamicPluginRegistry implements PluginRegistry {
       try {
         plugins.push(await this.#materialize(resolved));
       } catch (err) {
-        this.#stderr(
-          `stackfold: external plugin "${resolved.id}" (${resolved.entry.source}) is registered but failed to ` +
-            `load: ${toMessage(err)}`
-        );
+        this.#stderr(pluginLoadError(resolved, err).message);
       }
     }
 

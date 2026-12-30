@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { realPluginConfigStore } from '../../src/infra/dynamicPluginRegistry.js';
+import { ExternalPluginError, realPluginConfigStore } from '../../src/infra/dynamicPluginRegistry.js';
 
 /**
  * Real cosmiconfig contract for `realPluginConfigStore`'s `'project'` level
@@ -166,5 +166,72 @@ describe('realPluginConfigStore — project-level search/write, real cosmiconfig
 
     const entries = await realPluginConfigStore.readEntries(found as string);
     expect(entries).toEqual({ 'round-trip-fixture': { source: 'my-plugin.json', kind: 'scaffold-json' } });
+  });
+});
+
+describe('realPluginConfigStore — a config it cannot use, real cosmiconfig and fs (no doubles)', () => {
+  /** The rejection, checked to be the expected-failure class, on one line, naming `file` exactly once. */
+  async function expectConfigError(promise: Promise<unknown>, file: string): Promise<ExternalPluginError> {
+    const error = await promise.then(
+      () => undefined,
+      (err: unknown) => err
+    );
+    expect(error).toBeInstanceOf(ExternalPluginError);
+    const { message, cause } = error as ExternalPluginError;
+    expect(message).toMatch(/^stackfold: [^\r\n]+$/);
+    expect(message.split(file)).toHaveLength(2);
+    expect(cause).toBeInstanceOf(Error);
+    return error as ExternalPluginError;
+  }
+
+  it('10. search: invalid JSON, whose message from the library already names the file', async () => {
+    await writePackageJson(root);
+    const filepath = join(root, '.stackfold-pluginsrc.json');
+    await writeFile(filepath, '{\n  "plugins": oops\n}\n', 'utf8');
+
+    const error = await expectConfigError(realPluginConfigStore.findExistingFilepath('project', root), filepath);
+
+    expect(error.message).toContain('Unexpected token');
+    expect(error.cause).toBeInstanceOf(SyntaxError);
+  });
+
+  it('11. search: a config module that throws, whose own message does not name the file', async () => {
+    await writePackageJson(root);
+    const filepath = join(root, 'stackfold-plugins.config.cjs');
+    await writeFile(filepath, "throw new Error('config boom');\n", 'utf8');
+
+    const error = await expectConfigError(realPluginConfigStore.resolveWriteFilepath('project', root), filepath);
+
+    expect(error.message).toContain('config boom');
+  });
+
+  it('11b. search: an error that carries no file path says where the search started, not that the directory is the file', async () => {
+    await writePackageJson(root);
+    // The library cannot attach the file path to a thrown string.
+    await writeFile(join(root, 'stackfold-plugins.config.cjs'), "throw 'config boom';\n", 'utf8');
+
+    const error = await expectConfigError(realPluginConfigStore.findExistingFilepath('project', root), root);
+
+    expect(error.message).toContain(`stackfold: failed to look for a plugin config from "${root}": `);
+    expect(error.message).toContain('config boom');
+  });
+
+  it('12. read: invalid JSON, a wrong shape and an unreadable path', async () => {
+    const invalid = join(root, 'invalid.json');
+    await writeFile(invalid, '{\n  "plugins": oops\n}\n', 'utf8');
+    const wrongShape = join(root, 'wrong-shape.json');
+    await writeFile(wrongShape, JSON.stringify({ plugins: { p: { source: 1, kind: 'npm-package' } } }), 'utf8');
+    const directory = join(root, 'directory.json');
+    await mkdir(directory);
+
+    expect((await expectConfigError(realPluginConfigStore.readEntries(invalid), invalid)).message).toContain(
+      'is not valid JSON'
+    );
+    expect((await expectConfigError(realPluginConfigStore.readEntries(wrongShape), wrongShape)).message).toContain(
+      'plugins.p.source'
+    );
+    expect((await expectConfigError(realPluginConfigStore.readEntries(directory), directory)).message).toContain(
+      'EISDIR'
+    );
   });
 });

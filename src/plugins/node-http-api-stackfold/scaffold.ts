@@ -37,6 +37,13 @@ import type { QuestionConstraints } from '../../core/types.js';
 export const DEFAULT_PROJECT_NAME = 'my-service';
 export const DEFAULT_DESCRIPTION = 'An HTTP microservice';
 export const DEFAULT_PORT = '3000';
+/**
+ * Lowest Node.js version every dependency pinned in
+ * `templates/package.json.hbs` supports: vitest 5 needs ^22.12 || ^24 || >=26,
+ * and its vite needs ^20.19 || >=22.12. `scaffold.test.ts` keeps
+ * `engines.node` and the README in agreement with it.
+ */
+export const MIN_NODE_VERSION = '22.12.0';
 
 const dir = import.meta.dirname;
 

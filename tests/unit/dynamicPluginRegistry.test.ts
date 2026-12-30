@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
   DynamicPluginRegistry,
+  ExternalPluginError,
   loadPluginFromSource,
   realImportSource,
   type PluginConfigEntry,
@@ -329,6 +330,49 @@ describe('DynamicPluginRegistry', () => {
     expect(plugins.map((p) => p.id)).toEqual(['good']);
     expect(stderr).toHaveLength(1);
     expect(stderr[0]).toMatch(/broken/);
+  });
+
+  it('resolve(): an entry that fails to load throws ExternalPluginError on one line, with the original as cause', async () => {
+    const cause = new Error('first line\r\n  second line\nthird line');
+    const registry = new DynamicPluginRegistry({
+      evaluator,
+      cwd: () => PROJ_DIR,
+      importSource: async () => {
+        throw cause;
+      },
+      configStore: fakeConfigStore({
+        project: {
+          filepath: resolvePath(PROJ_DIR, '.stackfold-pluginsrc.json'),
+          entries: { broken: { source: './broken.js', kind: 'scaffold-module' } },
+        },
+      }),
+    });
+
+    const error = await registry.resolve('broken').catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(ExternalPluginError);
+    expect((error as ExternalPluginError).message).toBe(
+      'stackfold: external plugin "broken" (./broken.js) is registered but failed to load: ' +
+        'first line second line third line'
+    );
+    expect((error as ExternalPluginError).cause).toBe(cause);
+  });
+
+  it('resolve() and list(): an error from the config store passes through untouched', async () => {
+    const failure = new TypeError('not an expected failure');
+    const registry = new DynamicPluginRegistry({
+      evaluator,
+      cwd: () => PROJ_DIR,
+      configStore: {
+        ...fakeConfigStore({}),
+        findExistingFilepath: async () => {
+          throw failure;
+        },
+      },
+    });
+
+    await expect(registry.resolve('any')).rejects.toBe(failure);
+    await expect(registry.list()).rejects.toBe(failure);
   });
 
   it('a project-level id collides with a global-level id: the project entry wins', async () => {

@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { compileScaffold, type ScaffoldDefinition } from '../../core/authoring.js';
 import { JsonLogicExpressionEvaluator } from '../../infra/expressionEvaluator.js';
-import definition, { DEFAULT_DESCRIPTION, DEFAULT_PORT, DEFAULT_PROJECT_NAME } from './scaffold.js';
+import definition, {
+  DEFAULT_DESCRIPTION,
+  DEFAULT_PORT,
+  DEFAULT_PROJECT_NAME,
+  MIN_NODE_VERSION,
+} from './scaffold.js';
 
 // Proves node-http-api-stackfold's own scaffold.ts compiles and synthesizes
 // real blueprints directly — via its real default export, not the
@@ -129,15 +134,14 @@ describe('node-http-api-stackfold — its own ScaffoldDefinition compiles', () =
     expect(content).toMatch(/if \[ -f package-lock\.json \]; then npm ci --omit=dev; else npm install --omit=dev; fi/);
   });
 
-  it('README asks for the same Node major version as package.json engines.node', () => {
+  it('package.json engines.node and the README ask for the same full Node version, MIN_NODE_VERSION', () => {
     const plugin = buildPlugin();
     const blueprint = plugin.buildBlueprint({ ...BASE_ANSWERS, cors: false, docker: false, exampleResource: false });
     const contentOf = (path: string) => String(blueprint.files.find((f) => f.path === path)?.content);
     const { engines } = JSON.parse(contentOf('package.json')) as { engines: { node: string } };
-    const enginesMajor = /^>=(\d+)/.exec(engines.node)?.[1];
-    const readmeMajor = /Node\.js (\d+) or newer/.exec(contentOf('README.md'))?.[1];
-    expect(enginesMajor).toBeDefined();
-    expect(readmeMajor).toBe(enginesMajor);
+    expect(MIN_NODE_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(engines.node).toBe(`>=${MIN_NODE_VERSION}`);
+    expect(contentOf('README.md')).toContain(`- Node.js ${MIN_NODE_VERSION} or newer\n`);
   });
 
   // validate() derived from the declarative constraints.
