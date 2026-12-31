@@ -146,7 +146,7 @@ describe('real built CLI: --json', () => {
       expect(result.code).toBe(1);
       expect(result.stdout).toBe('');
       expect(result.stderr).toBe(
-        'stackfold info: unknown stack "rails". Run `stackfold list` to see the available stacks.\n'
+        'stackfold info: unknown stack "rails". Run `stackfold list` to see the available stacks. A plugin registered with --project is only found from its own project, up to the nearest folder with a package.json.\n'
       );
     },
     60_000

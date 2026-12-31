@@ -35,7 +35,10 @@ export async function runInfo(
 
   const plugin = await registry.resolve(stack);
   if (!plugin) {
-    stderr(`stackfold info: unknown stack "${stack}". Run \`stackfold list\` to see the available stacks.`);
+    stderr(
+      `stackfold info: unknown stack "${stack}". Run \`stackfold list\` to see the available stacks. ` +
+        'A plugin registered with --project is only found from its own project, up to the nearest folder with a package.json.'
+    );
     return 1;
   }
 

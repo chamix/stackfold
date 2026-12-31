@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   defineScaffold,
   file,
@@ -221,5 +221,45 @@ describe('step()', () => {
       params: {},
       when: { var: 'x' },
     });
+  });
+});
+
+describe('runCommand() with the arguments passed as an array', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const misuse = (command: string): unknown => runCommand(command, ['run', 'build'] as unknown as { args: string[] });
+
+  it('warns on stderr and still returns the step without arguments', () => {
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    expect(misuse('npm')).toEqual({ action: 'runCommand', params: { command: 'npm' } });
+
+    expect(stderr.mock.calls).toEqual([
+      [
+        'stackfold: runCommand("npm", [...]) ignores its arguments. ' +
+          'Pass them as runCommand("npm", { args: [...] }). This will be an error in 3.0.0.',
+      ],
+    ]);
+    expect(stdout).not.toHaveBeenCalled();
+  });
+
+  it('warns once per command', () => {
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    misuse('git');
+    misuse('git');
+    misuse('npx');
+
+    expect(stderr.mock.calls.map(([line]) => /runCommand\("(\w+)"/.exec(String(line))?.[1])).toEqual(['git', 'npx']);
+  });
+
+  it('says nothing when it is called correctly', () => {
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    runCommand('node');
+    runCommand('node', { args: ['x.js'], when: true });
+    expect(stderr).not.toHaveBeenCalled();
   });
 });

@@ -14,6 +14,7 @@ import type { PluginRegistry } from '../../core/ports.js';
 import type { Answers, AnswerValue, QuestionDefinition, StackfoldPlugin } from '../../core/types.js';
 import type { ProjectOpener } from '../../infra/open.js';
 import { StaticPrompter } from '../../infra/prompter.js';
+import { printableKey } from '../placeholderWarnings.js';
 import { formatPluginListEntry } from '../pluginHelp.js';
 
 /**
@@ -114,7 +115,10 @@ export async function runInit(
 
   const plugin = await registry.resolve(stack);
   if (!plugin) {
-    stderr(`stackfold init: unknown stack "${stack}". Run \`stackfold list\` to see the available stacks.`);
+    stderr(
+      `stackfold init: unknown stack "${stack}". Run \`stackfold list\` to see the available stacks. ` +
+        'A plugin registered with --project is only found from its own project, up to the nearest folder with a package.json.'
+    );
     return 1;
   }
 
@@ -302,25 +306,6 @@ function unknownAnswersWarning(plugin: StackfoldPlugin, givenKeys: string[]): st
   const asksFor =
     questionIds.size === 0 ? 'asks no questions' : `asks for: ${[...questionIds].map(printableKey).join(', ')}`;
   return `stackfold init: ignoring unknown answers: ${unknownKeys.map(printableKey).join(', ')}. ${plugin.id} ${asksFor}.`;
-}
-
-/**
- * Keys come from the command line or a file, so they can hold anything. A plain
- * name (letters, digits, `_`, `$`, `.`, `-`) is printed as is; any other is
- * written as a JSON string, with the Unicode "Other" characters (control,
- * format, surrogate, private use, unassigned) and the line and paragraph
- * separators escaped. That keeps the warning on one line and free of terminal
- * and bidirectional controls. It does not reveal every blank-looking
- * character: U+3164, for one, counts as a letter and is printed as is.
- */
-function printableKey(key: string): string {
-  if (/^[\p{L}\p{N}_$][\p{L}\p{N}_$.-]*$/u.test(key)) return key;
-  return JSON.stringify(key).replace(/[\p{C}\u2028\u2029]/gu, (char) =>
-    char
-      .split('')
-      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
-      .join('')
-  );
 }
 
 function coerceAnswerValue(raw: string): AnswerValue {

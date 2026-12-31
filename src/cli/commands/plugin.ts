@@ -21,6 +21,7 @@ import { extname, resolve as resolvePath } from 'node:path';
 import { statSync } from 'node:fs';
 import type { Command } from 'commander';
 import {
+  loadPluginAndDefinition,
   loadPluginFromSource,
   realImportSource,
   realPluginConfigStore,
@@ -30,7 +31,8 @@ import {
   type PluginKind,
 } from '../../infra/dynamicPluginRegistry.js';
 import type { ExpressionEvaluator } from '../../core/ports.js';
-import type { StackfoldPlugin } from '../../core/types.js';
+import { findPlaceholderProblems } from '../../core/templateReferences.js';
+import { formatPlaceholderWarning } from '../placeholderWarnings.js';
 
 export interface PluginCommandDependencies {
   cwd: () => string;
@@ -177,14 +179,15 @@ export async function runPluginRegister(
     return 1;
   }
 
-  let plugin: StackfoldPlugin;
+  let loaded: Awaited<ReturnType<typeof loadPluginAndDefinition>>;
   try {
-    plugin = await loadPluginFromSource(source, kind, cwd, deps.evaluator, importSource);
+    loaded = await loadPluginAndDefinition(source, kind, cwd, deps.evaluator, importSource);
   } catch (err) {
     stderr(`stackfold plugin register: ${toMessage(err)}`);
     return 1;
   }
 
+  const { plugin, definition } = loaded;
   const level: PluginConfigLevel = options.project ? 'project' : 'global';
   const filepath = await store.resolveWriteFilepath(level, cwd);
   const entries = await store.readEntries(filepath);
@@ -193,6 +196,7 @@ export async function runPluginRegister(
   await store.writeEntries(filepath, updated);
 
   stdout(`stackfold plugin register: registered "${plugin.id}" (${kind}) in ${filepath}`);
+  for (const problem of findPlaceholderProblems(definition)) stderr(formatPlaceholderWarning('plugin register', problem));
   return 0;
 }
 

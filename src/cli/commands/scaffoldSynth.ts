@@ -51,10 +51,10 @@
  * every other `.ts` file in this repository already lives under. Every
  * `src/plugins/<id>/` directory already satisfies this by inheriting the
  * repo root's own `package.json`; an external author's directory would
- * need an equivalent ancestor `package.json`. This is not enforced here —
- * Node's own module resolution already fails loudly (or silently
- * double-wraps a CommonJS-style default export) otherwise, which is
- * surfaced to the caller as a load failure either way.
+ * need an equivalent ancestor `package.json`. This is not enforced here,
+ * since a CommonJS `scaffold.ts` can work. Most fail to load, or have their
+ * default export double-wrapped and fail the structural check; only then
+ * does `explainFailure()` put this requirement before the original error.
  *
  * Security / trust boundary (`.claude/knowledge/nodejs/security.md`,
  * "Untrusted code execution"): this dynamically imports and *runs*
@@ -72,11 +72,13 @@
  * changes once `stackfold init` itself runs (which only ever consumes the
  * already-synthesized, already-committed `scaffold.json`).
  */
-import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Command } from 'commander';
 import type { ScaffoldDefinition } from '../../core/authoring.js';
-import { synthWithModule } from '../../authoring/synth.js';
+import { InvalidScaffoldDefinitionError, synthWithModule } from '../../authoring/synth.js';
+import { formatPlaceholderWarning } from '../placeholderWarnings.js';
 
 export interface ScaffoldSynthCommandDependencies {
   stdout: (line: string) => void;
@@ -134,7 +136,7 @@ async function synthWithinFallback(
   try {
     definition = await loadScaffoldDefinition(scaffoldTsPath);
   } catch (err) {
-    stderr(`stackfold scaffold synth: failed to load "${scaffoldTsPath}": ${toMessage(err)}`);
+    stderr(`stackfold scaffold synth: ${explainFailure(scaffoldTsPath, `failed to load "${scaffoldTsPath}": ${toMessage(err)}`)}`);
     return 1;
   }
 
@@ -156,10 +158,43 @@ async function synthWithinFallback(
       );
       stdout('stackfold scaffold synth: scaffold.json is the verified artifact WITHOUT validate — register scaffold.js instead.');
     }
+    for (const problem of result.placeholderProblems) stderr(formatPlaceholderWarning('scaffold synth', problem));
     return 0;
   } catch (err) {
-    stderr(`stackfold scaffold synth: ${toMessage(err)}`);
+    const message = toMessage(err);
+    const wrongShape = err instanceof InvalidScaffoldDefinitionError;
+    stderr(`stackfold scaffold synth: ${wrongShape ? explainFailure(scaffoldTsPath, message) : message}`);
     return 1;
+  }
+}
+
+/**
+ * Without `"type": "module"`, Node treats `scaffold.ts` as CommonJS and it
+ * fails with a message that does not mention it. Not every failure in such a
+ * folder comes from that, so this states the requirement and keeps `message`.
+ */
+function explainFailure(scaffoldTsPath: string, message: string): string {
+  if (!existsSync(scaffoldTsPath)) return message;
+  const missing = missingTypeModule(dirname(scaffoldTsPath));
+  if (missing === undefined) return message;
+  return (
+    `scaffold.ts needs "type": "module" in the nearest package.json, and ${missing}. ` +
+    `Original error: ${message.replace(/\s*[\r\n]+\s*/g, ' ').trim()}`
+  );
+}
+
+/** Says why `"type": "module"` does not apply in `pluginDir`; `undefined` when it does, or when it cannot be known. */
+function missingTypeModule(pluginDir: string): string | undefined {
+  for (let dir = pluginDir; ; dir = dirname(dir)) {
+    const packageJsonPath = join(dir, 'package.json');
+    try {
+      const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as { type?: unknown } | null;
+      return packageJson?.type === 'module' ? undefined : `"${packageJsonPath}" does not declare it`;
+    } catch (err) {
+      // Unreadable or invalid: the original error is all there is to say.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
+    }
+    if (dirname(dir) === dir) return `no package.json was found in "${pluginDir}" or any folder above it`;
   }
 }
 

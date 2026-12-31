@@ -487,3 +487,43 @@ export default {
     await expect(stat(pluginOutDir())).rejects.toThrow();
   });
 });
+
+describe('placeholderProblems', () => {
+  const withTypo: ScaffoldDefinition = {
+    ...VALID_DEFINITION,
+    steps: [{ action: 'writeFile', params: { path: 'ci.yml', content: '{{appName}} ${{ matrix.node }}' } }],
+  };
+  const withClosure = (definition: ScaffoldDefinition): ScaffoldDefinition => ({
+    ...definition,
+    questions: definition.questions.map((question) => ({ ...question, validate: () => true as const })),
+  });
+  const expected = [{ path: 'ci.yml', names: ['matrix'] }];
+
+  it('synth() returns them, and still writes the file', async () => {
+    const result = synth(withTypo, { outDir: root });
+    expect(result.placeholderProblems).toEqual(expected);
+    await expect(stat(result.outputPath)).resolves.toBeTruthy();
+    expect(synth(VALID_DEFINITION, { outDir: root }).placeholderProblems).toEqual([]);
+  });
+
+  it('synthWithModule() returns them with no closures, with dropped closures and with an emitted module', async () => {
+    const emitter: ScaffoldModuleEmitter = {
+      emit: async () =>
+        `${GENERATED_MODULE_BANNER}\nconst d = ${JSON.stringify(withTypo)};\n` +
+        'for (const q of d.questions) q.validate = () => true;\nexport default d;\n',
+    };
+    const stderr = (): void => {};
+
+    const plain = await synthWithModule(withTypo, { outDir: root, stderr });
+    const dropped = await synthWithModule(withClosure(withTypo), { outDir: root, stderr, emitJs: false });
+    const emitted = await synthWithModule(withClosure(withTypo), {
+      outDir: root,
+      stderr,
+      emitter,
+      scaffoldTsPath: join(root, 'scaffold.ts'),
+    });
+
+    expect(emitted.modulePath).toBeDefined();
+    for (const result of [plain, dropped, emitted]) expect(result.placeholderProblems).toEqual(expected);
+  });
+});
