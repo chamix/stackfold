@@ -64,6 +64,7 @@ import { z } from 'zod';
 import { compileScaffold, type ScaffoldDefinition } from '../core/authoring.js';
 import { compileConstraints } from '../core/constraints.js';
 import type { ExpressionEvaluator } from '../core/ports.js';
+import { findPlaceholderProblems, type PlaceholderProblem } from '../core/templateReferences.js';
 import type { Answers, QuestionConstraints, QuestionDefinition } from '../core/types.js';
 import { JsonLogicExpressionEvaluator } from '../infra/expressionEvaluator.js';
 import { GENERATED_MODULE_BANNER, realEsbuildEmitter, type ScaffoldModuleEmitter } from './emitModule.js';
@@ -253,6 +254,13 @@ export interface SynthResult {
   droppedClosures: string[];
   /** New (SYNTH-001) — set only when a `scaffold.js` module was actually written alongside `scaffold.json`. */
   modulePath?: string;
+  /** Files whose template reads a name nothing provides, or does not compile. `[]` when none; never a reason to fail. */
+  placeholderProblems: PlaceholderProblem[];
+}
+
+/** The definition does not have the shape of a `ScaffoldDefinition`, as opposed to failing later on. */
+export class InvalidScaffoldDefinitionError extends Error {
+  override readonly name = 'InvalidScaffoldDefinitionError';
 }
 
 /**
@@ -282,7 +290,11 @@ export function synth(definition: ScaffoldDefinition, options: SynthOptions = {}
   const json = `${canonicalJson(definition)}\n`;
   writeJsonAtomic(outputPath, json);
 
-  return { outputPath, droppedClosures: collectClosurePaths(definition) };
+  return {
+    outputPath,
+    droppedClosures: collectClosurePaths(definition),
+    placeholderProblems: findPlaceholderProblems(definition),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -326,12 +338,13 @@ export async function synthWithModule(definition: ScaffoldDefinition, options: S
   const jsonPath = resolve(outDir, 'scaffold.json');
   const jsPath = resolve(outDir, 'scaffold.js');
   const droppedClosures = collectClosurePaths(definition);
+  const placeholderProblems = findPlaceholderProblems(definition);
 
   if (droppedClosures.length === 0) {
     handleStaleModule(jsPath, stderr);
     const json = `${canonicalJson(definition)}\n`;
     writeJsonAtomic(jsonPath, json);
-    return { outputPath: jsonPath, droppedClosures: [] };
+    return { outputPath: jsonPath, droppedClosures: [], placeholderProblems };
   }
 
   if (!emitJs) {
@@ -340,7 +353,7 @@ export async function synthWithModule(definition: ScaffoldDefinition, options: S
     );
     const json = `${serializeWithSynthMarker(definition, droppedClosures, undefined)}\n`;
     writeJsonAtomic(jsonPath, json);
-    return { outputPath: jsonPath, droppedClosures };
+    return { outputPath: jsonPath, droppedClosures, placeholderProblems };
   }
 
   if (!options.scaffoldTsPath) {
@@ -358,7 +371,7 @@ export async function synthWithModule(definition: ScaffoldDefinition, options: S
   const jsonWithMarker = `${serializeWithSynthMarker(definition, droppedClosures, 'scaffold.js')}\n`;
   writeModulePairAtomic(jsPath, stagedModulePath, jsonPath, jsonWithMarker);
 
-  return { outputPath: jsonPath, modulePath: jsPath, droppedClosures };
+  return { outputPath: jsonPath, modulePath: jsPath, droppedClosures, placeholderProblems };
 }
 
 // ---------------------------------------------------------------------------
@@ -368,7 +381,9 @@ export async function synthWithModule(definition: ScaffoldDefinition, options: S
 function validateStructurally(definition: ScaffoldDefinition): void {
   const parsed = scaffoldDefinitionSchema.safeParse(definition);
   if (!parsed.success) {
-    throw new Error(`synth: invalid ScaffoldDefinition "${describeId(definition)}": ${formatZodIssues(parsed.error)}`);
+    throw new InvalidScaffoldDefinitionError(
+      `synth: invalid ScaffoldDefinition "${describeId(definition)}": ${formatZodIssues(parsed.error)}`
+    );
   }
 }
 

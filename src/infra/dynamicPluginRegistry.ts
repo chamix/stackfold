@@ -143,15 +143,31 @@ export async function loadPluginFromSource(
   evaluator: ExpressionEvaluator,
   importSource: (resolvedSource: string, kind: PluginKind) => Promise<unknown> = realImportSource
 ): Promise<StackfoldPlugin> {
+  const { plugin } = await loadPluginAndDefinition(source, kind, baseDir, evaluator, importSource);
+  return plugin;
+}
+
+/**
+ * Same as `loadPluginFromSource()`, but also returns the definition the plugin
+ * was compiled from, for a caller that inspects its templates. Only the parts
+ * `compileScaffold()` needed have been checked, not the whole shape.
+ */
+export async function loadPluginAndDefinition(
+  source: string,
+  kind: PluginKind,
+  baseDir: string,
+  evaluator: ExpressionEvaluator,
+  importSource: (resolvedSource: string, kind: PluginKind) => Promise<unknown> = realImportSource
+): Promise<{ plugin: StackfoldPlugin; definition: ScaffoldDefinition }> {
   const resolvedSource = resolveSourcePath(source, kind, baseDir);
   const moduleNamespace = await importSource(resolvedSource, kind);
-  const definition = extractDefaultExport(moduleNamespace, resolvedSource);
+  const definition = extractDefaultExport(moduleNamespace, resolvedSource) as ScaffoldDefinition;
   if (kind === 'scaffold-json') {
     rejectIfSynthMarkedWithDroppedClosures(definition);
   }
-  const plugin = compileScaffold(definition as ScaffoldDefinition, evaluator);
+  const plugin = compileScaffold(definition, evaluator);
   runSmokeTest(plugin);
-  return plugin;
+  return { plugin, definition };
 }
 
 function extractDefaultExport(moduleNamespace: unknown, source: string): unknown {

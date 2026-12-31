@@ -197,7 +197,7 @@ describe('runInit — argument handling (exit 1, nothing touched)', () => {
 
     expect(await runInit('rails', 'my-app', s.deps)).toBe(1);
 
-    expect(s.stderr).toEqual(['stackfold init: unknown stack "rails". Run `stackfold list` to see the available stacks.']);
+    expect(s.stderr).toEqual(['stackfold init: unknown stack "rails". Run `stackfold list` to see the available stacks. A plugin registered with --project is only found from its own project, up to the nearest folder with a package.json.']);
     expect(s.ensuredDirs).toEqual([]);
   });
 

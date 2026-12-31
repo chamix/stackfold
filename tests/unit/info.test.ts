@@ -48,7 +48,7 @@ describe('runInfo', () => {
 
     expect(code).toBe(1);
     expect(stdout).toEqual([]);
-    expect(stderr).toEqual(['stackfold info: unknown stack "rails". Run `stackfold list` to see the available stacks.']);
+    expect(stderr).toEqual(['stackfold info: unknown stack "rails". Run `stackfold list` to see the available stacks. A plugin registered with --project is only found from its own project, up to the nearest folder with a package.json.']);
     expect(listCalls).toBe(0);
   });
 });
@@ -99,7 +99,7 @@ describe('info --json', () => {
 
     expect(code).toBe(1);
     expect(stdout).toEqual([]);
-    expect(stderr).toEqual(['stackfold info: unknown stack "rails". Run `stackfold list` to see the available stacks.']);
+    expect(stderr).toEqual(['stackfold info: unknown stack "rails". Run `stackfold list` to see the available stacks. A plugin registered with --project is only found from its own project, up to the nearest folder with a package.json.']);
   });
 
   it('is wired to the --json flag of the command', async () => {

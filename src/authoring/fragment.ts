@@ -89,14 +89,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * `authorEmail`) is never matched, confirmed by the spike's adversarial
  * case. Applies only to `writeFile`'s `content` (D5) — the one action with
  * template-shaped content today.
+ *
+ * An escaped `\{{` is literal text and stays as it is. Handlebars only reads a
+ * single backslash that way: `\\{{id}}` is a backslash and a real placeholder.
  */
 function rewriteHandlebarsIds(template: string, idMap: ReadonlyMap<string, string>): string {
   const ids = [...idMap.keys()].sort((a, b) => b.length - a.length);
   if (ids.length === 0) return template;
 
   const idsPattern = ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  const blockRe = new RegExp(`\\{\\{(#if|#unless)\\s+(${idsPattern})\\s*\\}\\}`, 'g');
-  const bareRe = new RegExp(`\\{\\{\\s*(${idsPattern})\\s*\\}\\}`, 'g');
+  // Not after a lone backslash. The optional brace covers `\{{{id}}}`, matched here from its second brace.
+  const notEscaped = '(?<!(?<!\\\\)\\\\\\{?)';
+  const blockRe = new RegExp(`${notEscaped}\\{\\{(#if|#unless)\\s+(${idsPattern})\\s*\\}\\}`, 'g');
+  const bareRe = new RegExp(`${notEscaped}\\{\\{\\s*(${idsPattern})\\s*\\}\\}`, 'g');
 
   let out = template.replace(blockRe, (_m, kw: string, id: string) => `{{${kw} ${idMap.get(id)}}}`);
   out = out.replace(bareRe, (_m, id: string) => `{{${idMap.get(id)}}}`);

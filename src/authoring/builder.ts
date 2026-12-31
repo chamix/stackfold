@@ -11,7 +11,8 @@
  * Deliberately a thin, pure, declarative data builder — no live resource
  * graph, no global unique-id tree (ADR Decision 3's explicit scope
  * reduction versus real CDK/CDKTF): every function here is synchronous,
- * side-effect-free, and returns plain data immediately. There is nothing
+ * side-effect-free (but for the warning of a misused `runCommand()`), and
+ * returns plain data immediately. There is nothing
  * to "synth" at this layer beyond returning that data — `src/authoring/
  * synth.ts` is the pipeline that validates/smoke-tests/writes it.
  *
@@ -124,8 +125,27 @@ export interface RunCommandStepOptions extends StepOptions {
   args?: string[];
 }
 
+const warnedCommands = new Set<string>();
+
+/**
+ * `runCommand('npm', ['run', 'build'])` reads naturally but loses the
+ * arguments: an array has no `args`. A warning and not an error, because a
+ * registered plugin that does this loads today. On stderr, because commands
+ * that load plugins may be printing JSON on stdout.
+ */
+function warnIgnoredArguments(command: string): void {
+  if (warnedCommands.has(command)) return;
+  warnedCommands.add(command);
+  const name = JSON.stringify(command);
+  console.error(
+    `stackfold: runCommand(${name}, [...]) ignores its arguments. ` +
+      `Pass them as runCommand(${name}, { args: [...] }). This will be an error in 3.0.0.`
+  );
+}
+
 /** Builds a `runCommand` `ActionStep`. */
 export function runCommand(command: string, opts: RunCommandStepOptions = {}): ActionStep {
+  if (Array.isArray(opts)) warnIgnoredArguments(command);
   const { when, args } = opts;
   return withWhen({ action: 'runCommand', params: { command, ...(args ? { args } : {}) } }, when);
 }

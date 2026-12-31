@@ -553,3 +553,42 @@ describe('mergeHooks()', () => {
     });
   });
 });
+
+describe('mountFragment: an escaped "\\{{" is literal text', () => {
+  beforeEach(() => resetFragmentNamespaceRegistry());
+
+  function mountContent(content: string): string {
+    const fragment = mountFragment(() => ({ questions: [q('x')], steps: [file('f', content)] }), {}, { namespace: 'ns' });
+    return (fragment.steps[0]?.params as { content: string }).content;
+  }
+
+  /** Real Handlebars, with the same options the scaffold compiler uses. */
+  const render = (template: string, answers: Record<string, unknown>): string =>
+    Handlebars.compile(template, { noEscape: true })(answers);
+
+  it.each([
+    '$\\{{ x }}',
+    '\\{{x}}',
+    '\\{{{x}}}',
+    '\\{{#if x}}yes\\{{/if}}',
+    '\\{{#unless  x}}no\\{{/unless}}',
+    'a \\{{x}} b \\{{ x }}',
+  ])('%s stays byte for byte', (content) => {
+    expect(mountContent(content)).toBe(content);
+  });
+
+  it.each([
+    ['\\\\{{x}}', '\\V'],
+    ['\\\\\\{{x}}', '\\\\V'],
+    ['\\\\{{#if x}}yes{{/if}}', '\\yes'],
+    ['\\\\{{#unless x}}no{{else}}{{x}}{{/unless}}', '\\V'],
+    ['\\\\{{{x}}}', '\\V'],
+    ['\\{{x}} {{x}}', '{{x}} V'],
+    ['\\{{x}}\\\\{{x}}', '{{x}}\\V'],
+    ['\\{{#if x}} {{#if x}}{{x}}{{/if}}', '{{#if x}} V'],
+    ['$\\{{ x }} is {{ x }}', '${{ x }} is V'],
+  ])('%s renders the same before and after mounting', (content, expected) => {
+    expect(render(content, { x: 'V' })).toBe(expected);
+    expect(render(mountContent(content), { ns__x: 'V' })).toBe(expected);
+  });
+});

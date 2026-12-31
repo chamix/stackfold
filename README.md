@@ -185,6 +185,11 @@ removed). Pass `--keep-on-failure` to leave the partial files in place
 instead, e.g. while debugging a plugin's own `postWrite` hook. A rollback
 is reported as `Rolled back N file(s)`.
 
+No other failure triggers a rollback. If a post-action (`runCommand`,
+`npmInstall`, or `gitInit`) fails, the files stay, and `init` exits with 1
+and lists the commands to run by hand. A failed `postInit` hook also leaves
+the files in place and exits with 1.
+
 It also runs **non-interactively**, for scripts and CI:
 
 ```bash
@@ -269,6 +274,14 @@ Compiles a TS-authored scaffold module (`scaffold.ts`, plus any sibling
 `.hbs` template files) into the canonical runtime artifact(s) stackfold
 actually loads. This is the tool plugin authors run — see
 [Writing a plugin](#writing-a-plugin) below.
+
+The `package.json` nearest to `scaffold.ts` must declare `"type": "module"`.
+`plugin-scaffold` generates it that way, but `npm init -y` in recent npm
+versions writes `"type": "commonjs"`. If `synth` fails for this reason, the
+error names the `package.json` to fix.
+
+`synth` also warns about [unknown
+placeholders](#placeholders-and-literal-braces) in your templates.
 
 `scaffold.json` is always written. `JSON.stringify` can't represent a
 function, so when a question declares a `validate` closure, `synth` also
@@ -424,6 +437,9 @@ Config lives at two levels, both resolved via cosmiconfig:
   to that existing ancestor config file rather than creating a new one.
   An intermediate directory with its own `package.json` stops the
   search there, so a project config never leaks across that boundary.
+  For example, a plugin folder with its own `package.json` doesn't see a
+  registration made in a folder above it: `init` and `info` report an
+  unknown stack there.
   The project config wins over the global config on a same-id
   collision.
 
@@ -576,7 +592,7 @@ see [The `scaffold.js` contract](#the-scaffoldjs-contract).
 | `defineScaffold` | function | Builds a `ScaffoldDefinition` from `{ id, description, help?, questions, steps, hooks?, mainFile? }`. |
 | `file` | function | Builds a `writeFile` step — see the options table below. |
 | `mkdir` | function | Builds a `mkdir` step: `mkdir(path, { when? })`. |
-| `runCommand` | function | Builds a `runCommand` step: `runCommand(command, { args?, when? })`. |
+| `runCommand` | function | Builds a `runCommand` step: `runCommand('npm', { args: ['run', 'build'] })`, with an optional `when`. An array as the second argument is ignored with a warning, and will be an error in 3.0.0. |
 | `npmInstall` | function | Builds an `npmInstall` step (no params). |
 | `gitInit` | function | Builds a `gitInit` step (no params). |
 | `step` | function | Escape hatch for any other registered action: `step(action, params, { when? })`. |
@@ -600,7 +616,7 @@ type-only use.
 
 | Option | Type | Notes |
 |---|---|---|
-| `strategy` | `"exclusive"` \| `"json-merge"` \| `"append"` | What happens on a path collision with another step. Defaults to `"exclusive"` (a collision is an error). |
+| `strategy` | `"exclusive"` \| `"json-merge"` \| `"append"` | What happens on a path collision with another step. Defaults to `"exclusive"` (a collision is an error). See [Several steps on the same file](#several-steps-on-the-same-file). |
 | `jsonEscapeKeys` | `string[]` | Answer ids (not file paths) whose value is escaped for a JSON-string position before rendering. |
 | `jsEscapeKeys` | `string[]` | Answer ids whose value is escaped for a single-quoted-JS-string position. |
 | `htmlEscapeKeys` | `string[]` | Answer ids whose value is escaped for an HTML position. |
@@ -741,8 +757,9 @@ export default defineScaffold({
 Rules to follow when you mount them:
 
 - **Pass the hooks of `licenseFragment`.** Its year is derived in a
-  `preInit` hook; without it, the `LICENSE` has no year. If your plugin has
-  no hooks of its own, `hooks: license.hooks` is enough.
+  `preInit` hook; without it, the `LICENSE` has no year, and `synth` [warns
+  about it](#placeholders-and-literal-braces). If your plugin has no hooks of
+  its own, `hooks: license.hooks` is enough.
 - **Wire the author question.** `inputs: { author: '<your question id>' }`
   reuses your plugin's question, so the author isn't asked twice. Without
   `inputs`, add `...license.questions` to your `questions`.
@@ -877,6 +894,11 @@ A `scaffold.json` is one JSON object with these top-level fields:
   constraints?: QuestionConstraints; // "input" only — see below
 }
 ```
+
+`default` is a fixed value: it can't depend on another answer. Answers are
+validated before `preInit` runs, so a question that a `preInit` hook fills in
+needs a `default` that passes its own validation (for example `""`) for
+non-interactive runs.
 
 > **Note:** the plugin contract also supports a `validate` function on a
 > question, but a function has no JSON representation — a hand-written
@@ -1067,15 +1089,18 @@ compose/process action under `hooks`, is a validation error.
 
 Details and literal-field exceptions, per action:
 
-- **`mkdir`** — creates an (otherwise empty) directory at `path`, relative
-  to the generated project root.
+- **`mkdir`** — creates a directory at `path`, relative to the generated
+  project root, and leaves a `.gitkeep` file in it.
 - **`writeFile`** — writes `content` to `path`, relative to the project
   root. `content` is rendered as a [Handlebars](https://handlebarsjs.com/)
   template against the answers (e.g. `{{appName}}`) — **`content` itself
   is always a literal string, never expression-resolved** (it's the
-  Handlebars template source, not a value to compute). `strategy`
+  Handlebars template source, not a value to compute). To write a literal
+  `{{`, see [Placeholders and literal
+  braces](#placeholders-and-literal-braces). `strategy`
   controls what happens if another step already wrote the same `path`
-  (default is effectively `"exclusive"` — a collision is an error).
+  (default is effectively `"exclusive"` — a collision is an error); see
+  [Several steps on the same file](#several-steps-on-the-same-file).
   `jsonEscapeKeys`/`jsEscapeKeys`/`htmlEscapeKeys`/`scriptCloseEscapeKeys`
   each name a list of **answer keys** (not file paths) whose string value
   gets escaped for a JSON-string / single-quoted-JS-string / HTML / Vue
@@ -1106,6 +1131,43 @@ Details and literal-field exceptions, per action:
   `cwd` override (inherits the real invoking process's cwd) — unlike
   `runCommand`, which always runs inside the generated project.
 
+#### Placeholders and literal braces
+
+`writeFile` content is a Handlebars template, so text that uses `{{` for
+something else is lost: in a GitHub Actions workflow, `${{ matrix.node }}`
+renders as `$`. Put a backslash before the braces to keep them:
+
+| Where you write it | Write | Generated file |
+|---|---|---|
+| A `.hbs` file | `$\{{ matrix.node }}` | `${{ matrix.node }}` |
+| A TypeScript or JSON string | `"$\\{{ matrix.node }}"` | `${{ matrix.node }}` |
+
+A placeholder is known if it is a question id or the `to` of a `deriveAnswer`
+in `preInit`. A value derived in `postWrite` or `postInit` doesn't count,
+because the files are already rendered by then.
+
+An unknown placeholder renders as empty text. `stackfold scaffold synth` and
+`stackfold plugin register` warn about it on stderr, without changing the exit
+code or the files. This will be an error in 3.0.0.
+
+- The warning shows only the first segment of the name: `{{matrix.node}}` is
+  reported as `{{matrix}}`.
+- Names inside the body of `#each`, `#with`, or a section on an answer
+  (`{{#name}}...{{/name}}`) aren't checked. The name that opens the block is.
+- A template that doesn't compile gets a warning too when its step is skipped
+  by its `when` during the check, because `init` would fail for the answers
+  that enable it.
+
+#### Several steps on the same file
+
+When more than one step writes the same `path`, all of them must declare the
+same `strategy`, either `json-merge` or `append`. Otherwise `init` fails
+before it writes any file. A step skipped by its `when` doesn't count.
+
+`append` drops blank lines and repeated lines from the whole merged file, so
+use it for line lists such as `.gitignore`, not for a `README.md`. If only one
+step writes the file, its content is kept as is.
+
 ### Hook-only actions and `hooks`
 
 `hooks` is optional and, when present, keys its actions by lifecycle
@@ -1113,7 +1175,7 @@ moment:
 
 ```ts
 {
-  preInit?: ActionStep[];   // after answers are collected, before files are built
+  preInit?: ActionStep[];   // after answers are validated, before files are built
   postWrite?: ActionStep[]; // after files are written, before post-actions run
   postInit?: ActionStep[];  // after post-actions have run
 }
