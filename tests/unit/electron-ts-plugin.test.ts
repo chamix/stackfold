@@ -250,12 +250,17 @@ describe('electron-ts plugin — Tier-1 file set (tier 2: content invariants)', 
     });
   });
 
-  it('package.json forces @electron/get, glob and rimraf off their vulnerable/deprecated versions (finding #4)', () => {
+  it('package.json overrides the electron-builder transitive dependencies that have audit findings', () => {
     const pkg = JSON.parse(fileContent(ANSWERS, 'package.json'));
     expect(pkg.overrides).toEqual({
       '@electron/get': '^5.1.0',
-      glob: '^13.0.6',
-      rimraf: '^6.1.3',
+      glob: '^15.0.14',
+      'minimatch@^9.0.0': '^11.0.26',
+      'minimatch@^10.0.0': '^11.0.26',
+      'node-gyp': '^13.2.0',
+      rimraf: '^6.1.5',
+      'semver@~7.7.3': '^7.8.6',
+      tar: '^8.2.2',
     });
   });
 

@@ -101,7 +101,7 @@ describe('electron-ts — questions()/buildBlueprint() unchanged (I1 regression 
     ]);
   });
 
-  it('buildBlueprint() produces the same 39-file tree, same postActions, same byte-for-byte digest as before this task', () => {
+  it('buildBlueprint() produces the pinned 39-file tree, postActions and content digest', () => {
     const blueprint = plugin.buildBlueprint(ANSWERS);
     const paths = blueprint.files.map((f) => f.path).sort();
 
@@ -155,7 +155,7 @@ describe('electron-ts — questions()/buildBlueprint() unchanged (I1 regression 
       digest.update(f.content.toString());
       digest.update('\u0001');
     }
-    expect(digest.digest('hex')).toBe('5c18d7b9154e3296f2141217e09cc37f75b3dff16557e2448e1bbd99140fc918');
+    expect(digest.digest('hex')).toBe('15f9b68b4ecfc08cd862ecfa3b55ff1ead367467af424f3a16002237be1fc720');
   });
 });
 

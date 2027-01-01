@@ -152,17 +152,20 @@ function renderPackageJson(ctx: ResolvedContext): string {
       'electron-builder': '^26.15.3',
       '@playwright/test': '^1.64.0',
     },
-    // Forces electron-builder's own `@electron/get@^3.0.0` dependency (and
-    // its transitive `glob`/`rimraf`) off versions with a real npm-audit
-    // finding (sprintf-js DoS via @electron/get@3 -> got@11 -> global-agent
-    // -> roarr -> sprintf-js) or deprecation warnings (glob@7/rimraf@2/
-    // inflight/boolean). Verified empirically (finding #4, 2026-10-10): a
-    // real generated project installs clean and `npm run package` builds
-    // with all three at their newest non-deprecated major.
+    // electron-builder's own dependency tree resolves to versions with
+    // npm-audit findings; these force patched ones. Keys with a range leave
+    // alone the packages that need older, unaffected versions of `minimatch`
+    // and `semver`; `node-gyp` is here because `tar` 8 needs it. Remove them
+    // once electron-builder no longer needs them.
     overrides: {
       '@electron/get': '^5.1.0',
-      glob: '^13.0.6',
-      rimraf: '^6.1.3',
+      glob: '^15.0.14',
+      'minimatch@^9.0.0': '^11.0.26',
+      'minimatch@^10.0.0': '^11.0.26',
+      'node-gyp': '^13.2.0',
+      rimraf: '^6.1.5',
+      'semver@~7.7.3': '^7.8.6',
+      tar: '^8.2.2',
     },
   });
 }

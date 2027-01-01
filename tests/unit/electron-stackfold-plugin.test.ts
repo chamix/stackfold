@@ -331,6 +331,32 @@ describe('electron-stackfold vs. electron-ts — input parity (constraints + HTM
   });
 });
 
+describe('electron-stackfold generated package.json', () => {
+  it('overrides the electron-builder transitive dependencies that have audit findings', async () => {
+    const result = await run(makePlugins().electronStackfold, {
+      ...PLAIN_TEXT,
+      author: '',
+      includeSettings: true,
+      includeSkins: true,
+      includeAboutHelp: true,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const pkg = JSON.parse(relativeTree(result.files).get('package.json') ?? '{}');
+    expect(pkg.overrides).toEqual({
+      '@electron/get': '^5.1.0',
+      glob: '^15.0.14',
+      'minimatch@^9.0.0': '^11.0.26',
+      'minimatch@^10.0.0': '^11.0.26',
+      'node-gyp': '^13.2.0',
+      rimraf: '^6.1.5',
+      'semver@~7.7.3': '^7.8.6',
+      tar: '^8.2.2',
+    });
+  });
+});
+
 describe('electron-stackfold scaffold.json stays in sync with scaffold.ts (D4)', () => {
   it('a real `synth()` of the authoring scaffold.ts deep-equals the committed scaffold.json', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'stackfold-electron-stackfold-synth-check-'));
