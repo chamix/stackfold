@@ -44,6 +44,7 @@ import { toBridgeGlobal, toPackageName } from './stringTransforms.js';
 import type {
   AnswerValue,
   Answers,
+  HookContext,
   HookHandler,
   HookName,
   HookPorts,
@@ -100,7 +101,12 @@ export type ActionKind =
   | {
       tag: 'hook';
       schema: z.ZodType;
-      handler: (params: unknown, ports: HookPorts, answers: Answers) => void | Promise<void>;
+      handler: (
+        params: unknown,
+        ports: HookPorts,
+        answers: Answers,
+        context?: HookContext
+      ) => void | Promise<void>;
       literalKeys?: readonly string[];
     };
 
@@ -285,7 +291,7 @@ function isGatedOff(step: ActionStep, evaluator: ExpressionEvaluator, answers: A
 }
 
 function compileHookStep(step: ActionStep, evaluator: ExpressionEvaluator): HookHandler {
-  return async (ports: HookPorts, answers: Answers): Promise<void> => {
+  return async (ports: HookPorts, answers: Answers, context?: HookContext): Promise<void> => {
     if (isGatedOff(step, evaluator, answers)) {
       return;
     }
@@ -300,7 +306,7 @@ function compileHookStep(step: ActionStep, evaluator: ExpressionEvaluator): Hook
 
     const resolvedParams = resolveParams(step.params, evaluator, answers, kind.literalKeys);
     const parsedParams: unknown = kind.schema.parse(resolvedParams);
-    await kind.handler(parsedParams, ports, answers);
+    await kind.handler(parsedParams, ports, answers, context);
   };
 }
 
@@ -831,51 +837,44 @@ registerAction('deriveAnswer', {
 });
 
 // ---------------------------------------------------------------------------
-// runHookCommand (Task 042, D-B —
-// .agents/specs/042-plugin-builder-ts-authoring.md "Nueva vocabulary"). A
-// general-purpose, reusable "hook" action that runs an external command via
-// `ports.processRunner.run()` with the real invoking process's cwd — never
-// `targetDir`. Deliberately the `tag:'hook'` counterpart to the existing
-// `runCommand` (`tag:'process'`) action: same params shape (`command`,
-// `args`), different tag and a structurally different cwd semantic.
-// `runCommand`-as-a-`PostActionDefinition` is always run with `cwd:
-// targetDir` (`core/orchestrator.ts`'s `runPostActions()` hardcodes this for
-// every `tag:'process'` step) — the wrong cwd for a scaffold (like
-// plugin-builder) whose own `targetDir` is not the repo root it needs to
-// invoke a sibling CLI command against. A hook has no such constraint: it
-// runs with the same unrestricted ports the orchestrator itself has, so
-// omitting `options.cwd` entirely when calling `ports.processRunner.run()`
-// lets `ExecaProcessRunner` (`infra/processRunner.ts`) fall through to
-// execa's own default — the real cwd of the process that invoked `stackfold
-// init` in the first place.
+// runHookCommand: a general-purpose "hook" action that runs an external
+// command via `ports.processRunner.run()`. Same `command`/`args` as the
+// `runCommand` post-action, which always runs in the target directory.
 //
-// `literalKeys: []` — deliberate, unlike `patchFile`/`deriveAnswer`: neither
-// `command` nor `args` carries the "controls where a mutation lands"
-// semantics that justify protecting a field from expression resolution
-// there. `command` is normally an author-chosen literal by nature (a fixed
-// binary name); `args` legitimately needs values computed from `answers`
-// (e.g. a generated plugin's own id interpolated into a synth invocation),
-// exactly like `runCommand`'s own `args` already supports via the existing,
-// generic `resolveParams()`/`resolveValue()` pipeline — no new resolution
-// mechanism introduced for this action.
+// `cwd` picks where the command runs:
+//   - 'invocation' (default): the directory `stackfold` was invoked from. No
+//     options are passed, so the process runner uses its own default. A
+//     scaffold like plugin-builder needs this: its commands run at the root of
+//     a checkout, not in its target directory.
+//   - 'target': the directory being scaffolded. Not available in `preInit`,
+//     where that directory may not exist yet.
 //
-// No `cwd` field in `runHookCommandSchema` at all — deliberate: the cwd is
-// always "the cwd real of the invoking process", never configurable by the
-// scaffold author, so the "never targetDir" guarantee is structural, not an
-// option someone could pass wrong.
+// `cwd` is a literal key, and never a path: an answer must not be able to
+// choose where a command runs. `command` and `args` may be computed from
+// answers, like the ones of `runCommand`.
 // ---------------------------------------------------------------------------
 
 const runHookCommandSchema = z.object({
   command: z.string().trim().min(1, 'runHookCommand requires a non-empty "command"'),
   args: z.array(z.string()).default([]),
+  cwd: z
+    .enum(['invocation', 'target'], { error: "runHookCommand: cwd must be the literal 'invocation' or 'target'" })
+    .optional(),
 });
 
 registerAction('runHookCommand', {
   tag: 'hook',
   schema: runHookCommandSchema,
-  literalKeys: [],
-  handler: async (params, ports): Promise<void> => {
-    const { command, args } = params as z.infer<typeof runHookCommandSchema>;
-    await ports.processRunner.run(command, args); // cwd deliberately omitted — see header comment above.
+  literalKeys: ['cwd'],
+  handler: async (params, ports, _answers, context): Promise<void> => {
+    const { command, args, cwd } = params as z.infer<typeof runHookCommandSchema>;
+    if (cwd !== 'target') {
+      await ports.processRunner.run(command, args);
+      return;
+    }
+    if (!context) {
+      throw new Error('runHookCommand: cwd: "target" only works in postWrite and postInit');
+    }
+    await ports.processRunner.run(command, args, { cwd: context.targetDir });
   },
 });

@@ -10,7 +10,7 @@ import {
 } from '../../src/core/authoring.js';
 import type { ExpressionEvaluator } from '../../src/core/ports.js';
 import { toBridgeGlobal, toPackageName } from '../../src/core/stringTransforms.js';
-import type { Answers, HookPorts } from '../../src/core/types.js';
+import type { Answers, HookName, HookPorts } from '../../src/core/types.js';
 // Task 035, acceptance criterion 5's "real JSONLogic" case: the only test in
 // this file importing the real adapter rather than `FakeEvaluator` — test
 // code, not a `core/` production import, so the Inward Dependency Rule
@@ -1722,22 +1722,18 @@ describe('built-in action: deriveAnswer (hook) — Task 036', () => {
   });
 });
 
-// Task 042 (D-B, .agents/specs/042-plugin-builder-ts-authoring.md): a
-// general-purpose "hook" action that runs an external command with the real
-// invoking process's cwd — never `targetDir` — unlike `runCommand` (a
-// `tag:'process'` action, always run with `cwd: targetDir` by
-// `core/orchestrator.ts`'s `runPostActions()`). Exists so a hook (e.g.
-// plugin-builder's own `postInit`) can shell out to `stackfold scaffold
-// synth <dir>` against the repo root it was itself invoked from.
-describe('built-in action: runHookCommand (hook) — Task 042 (D-B)', () => {
+// A general-purpose "hook" action that runs an external command, by default
+// where `stackfold` was invoked (unlike `runCommand`, which always runs in the
+// target directory), or in the target directory with `cwd: 'target'`.
+describe('built-in action: runHookCommand (hook)', () => {
   function runHookCommandKind(): Extract<ActionKind, { tag: 'hook' }> {
     return resolveAction('runHookCommand') as Extract<ActionKind, { tag: 'hook' }>;
   }
 
-  it('is registered as a "hook" action with an empty literalKeys (unlike patchFile/deriveAnswer)', () => {
+  it('is registered as a "hook" action whose only literal key is "cwd"', () => {
     const kind = runHookCommandKind();
     expect(kind.tag).toBe('hook');
-    expect(kind.literalKeys).toEqual([]);
+    expect(kind.literalKeys).toEqual(['cwd']);
   });
 
   it('runs the given command/args through ports.processRunner.run(), omitting "cwd" entirely — never targetDir', async () => {
@@ -1773,10 +1769,7 @@ describe('built-in action: runHookCommand (hook) — Task 042 (D-B)', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]!.command).toBe('npx');
     expect(calls[0]!.args).toEqual(['tsx', 'src/cli/index.ts', 'scaffold', 'synth', 'src/plugins/my-plugin']);
-    // The whole point of runHookCommand vs runCommand (D-B): cwd is never
-    // passed at all — structurally impossible to configure, not merely
-    // defaulted to undefined by an options object — so this always runs
-    // with the real invoking process's cwd.
+    // No options at all by default: the command runs where `stackfold` was invoked.
     expect(calls[0]!.options).toBeUndefined();
   });
 
@@ -1791,7 +1784,94 @@ describe('built-in action: runHookCommand (hook) — Task 042 (D-B)', () => {
     expect(() => kind.schema.parse({ command: '   ', args: [] })).toThrow();
   });
 
-  describe('expression resolution through compileScaffold() — literalKeys: [] means "args" entries may be computed from answers', () => {
+  describe('cwd', () => {
+    const CONTEXT = { targetDir: '/projects/my target' };
+
+    /** Compiles one `runHookCommand` step at `hookName` and records every `run()` call exactly as it was made. */
+    function compiled(params: Record<string, unknown>, hookName: HookName = 'postWrite') {
+      const calls: unknown[][] = [];
+      const ports = fakePorts();
+      ports.processRunner = {
+        async run(...args) {
+          calls.push(args);
+        },
+      };
+      const evaluator = new FakeEvaluator();
+      const plugin = compileScaffold(
+        definition({ id: 'run-hook-command-cwd', hooks: { [hookName]: [step('runHookCommand', params)] } }),
+        evaluator
+      );
+      return { handler: plugin.hooks![hookName]![0]!, ports, calls, evaluator };
+    }
+
+    it.each([
+      ['omitted', {}],
+      ['"invocation"', { cwd: 'invocation' }],
+    ])('%s: calls run(command, args) with no options, even when the target directory is known', async (_label, extra) => {
+      const { handler, ports, calls } = compiled({ command: 'git', args: ['status'], ...extra });
+
+      await handler(ports, {}, CONTEXT);
+
+      expect(calls).toEqual([['git', ['status']]]);
+    });
+
+    it('"target": runs the command in the target directory', async () => {
+      const { handler, ports, calls } = compiled({ command: 'git', args: ['status'], cwd: 'target' });
+
+      await handler(ports, {}, CONTEXT);
+
+      expect(calls).toEqual([['git', ['status'], { cwd: '/projects/my target' }]]);
+    });
+
+    it('"target" without a context (preInit) fails with a one-line message before running anything', async () => {
+      const { handler, ports, calls } = compiled({ command: 'git', cwd: 'target' }, 'preInit');
+
+      const err = (await Promise.resolve(handler(ports, {})).catch((e: unknown) => e)) as Error;
+
+      expect(err).toBeInstanceOf(Error);
+      expect(err.message).toBe('runHookCommand: cwd: "target" only works in postWrite and postInit');
+      expect(calls).toEqual([]);
+    });
+
+    it('rejects an expression without evaluating it, even one that would resolve to a valid value', async () => {
+      const { handler, ports, calls, evaluator } = compiled({ command: 'git', cwd: { var: 'where' } });
+
+      await expect(handler(ports, { where: 'target' }, CONTEXT)).rejects.toThrow(
+        "runHookCommand: cwd must be the literal 'invocation' or 'target'"
+      );
+      expect(evaluator.calls).toEqual([]);
+      expect(calls).toEqual([]);
+    });
+
+    it.each(['/tmp', '.', '', 'Target', null, 1])('rejects any other value: %j', async (cwd) => {
+      const { handler, ports, calls } = compiled({ command: 'git', cwd });
+
+      await expect(handler(ports, {}, CONTEXT)).rejects.toThrow(/must be the literal/);
+      expect(calls).toEqual([]);
+    });
+
+    it('hands the context to any hook action, and undefined when there is none', async () => {
+      const seen: unknown[] = [];
+      registerAction('test-capture-context', {
+        tag: 'hook',
+        schema: { parse: (v: unknown) => v } as never,
+        handler: (_params, _ports, _answers, context) => {
+          seen.push(context);
+        },
+      });
+      const plugin = compileScaffold(
+        definition({ id: 'context-hook', hooks: { postWrite: [step('test-capture-context', {})] } }),
+        new FakeEvaluator()
+      );
+
+      await plugin.hooks!.postWrite![0]!(fakePorts(), {}, CONTEXT);
+      await plugin.hooks!.postWrite![0]!(fakePorts(), {});
+
+      expect(seen).toEqual([CONTEXT, undefined]);
+    });
+  });
+
+  describe('expression resolution through compileScaffold() — "args" entries may be computed from answers', () => {
     it('resolves an args entry built via { var: "pluginId" } JSON Logic against answers, unlike patchFile\'s anchor/path (which reject this via literalKeys)', async () => {
       const received: Array<{ command: string; args: string[] }> = [];
       const ports = fakePorts();

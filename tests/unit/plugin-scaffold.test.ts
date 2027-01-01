@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { compileScaffold, type ScaffoldDefinition } from '../../src/core/authoring.js';
 import type { HookPorts } from '../../src/core/types.js';
 import { JsonLogicExpressionEvaluator } from '../../src/infra/expressionEvaluator.js';
@@ -163,126 +163,63 @@ describe('plugin-scaffold — its own ScaffoldDefinition (ARCH-003 Decision 3)',
   });
 });
 
-// Blocking finding (.agents/specs/review_report.md, Decision 3): `postInit`'s
-// `runHookCommand` synth step assumes the init directory argument === the
-// `pluginId` answer, with nothing enforcing it. `postWrite` is the earliest
-// lifecycle moment (`HookPorts` never carries `targetDir` — confirmed via
-// `core/types.ts`) at which a mismatch is observable at all: once files are
-// written, `<real cwd>/<directory argument>/scaffold.ts` really exists, so a
-// guard checking for `<real cwd>/<pluginId>/scaffold.ts` (the exact path the
-// synth step is about to assume) can fail fast with a clear message instead
-// of letting the synth step's confusing "Cannot find module" error surface.
-//
-// Exercises the real compiled `postWrite` hook handler directly — no
-// `core/orchestrator.ts` involved (out of scope) — with a real `node`
-// subprocess (via a minimal `processRunner.run()` fake that always targets a
-// controlled temp dir, standing in for "the real invoking process's cwd"),
-// so this proves actual behavior, not merely the shape of the generated
-// command.
-describe('plugin-scaffold — postWrite directory/pluginId mismatch guard', () => {
-  let cwd: string;
-
-  beforeEach(async () => {
-    cwd = await mkdtemp(join(tmpdir(), 'stackfold-plugin-scaffold-guard-'));
-  });
-
-  afterEach(async () => {
-    await rm(cwd, { recursive: true, force: true });
-  });
-
-  function makePorts(): HookPorts {
-    return {
-      prompter: { ask: async () => ({}) },
-      fileWriter: {
-        ensureEmptyDir: async () => {
-          throw new Error('not used by this guard');
-        },
-        writeFile: async () => {
-          throw new Error('not used by this guard');
-        },
-        readFile: async () => undefined,
-        overwriteFile: async () => {
-          throw new Error('not used by this guard');
-        },
-      },
-      // Stands in for "the real invoking process's cwd" (`core/
-      // authoring.ts`'s `runHookCommand` header comment): always resolves
-      // the check script against the per-test temp dir, regardless of the
-      // real test runner's own cwd.
-      processRunner: {
-        run: async (command: string, args: string[]) => {
-          execFileSync(command, args, { cwd, stdio: 'pipe' });
-        },
-      },
-    };
-  }
-
-  function compiledGuard() {
-    const plugin = compileScaffold(definition as ScaffoldDefinition, new JsonLogicExpressionEvaluator());
-    const guard = plugin.hooks?.postWrite?.[0];
-    expect(guard).toBeDefined();
-    return guard!;
-  }
-
-  it('fails with a clear, actionable message when the directory argument does not match the pluginId answer', async () => {
-    // Simulates `stackfold init plugin-scaffold some-dir --answer pluginId=actual-plugin-id`:
-    // files landed under `some-dir` (never created here), not under
-    // `actual-plugin-id`, so the guard's expected path is missing.
-    const guard = compiledGuard();
-    const answers = { pluginId: 'actual-plugin-id', displayName: 'X', description: 'Y', author: 'Z' };
-
-    await expect(guard(makePorts(), answers)).rejects.toThrow(
-      /did not match the pluginId answer \("actual-plugin-id"\).*Re-run: stackfold init plugin-scaffold actual-plugin-id/s
-    );
-  });
-
-  it('succeeds unchanged when the directory argument matches the pluginId answer', async () => {
-    // Simulates `stackfold init plugin-scaffold my-cool-plugin --answer pluginId=my-cool-plugin`:
-    // the just-written scaffold.ts really is at `<cwd>/my-cool-plugin/scaffold.ts`.
-    const guard = compiledGuard();
-    const answers = { pluginId: 'my-cool-plugin', displayName: 'X', description: 'Y', author: 'Z' };
-
-    await mkdir(join(cwd, 'my-cool-plugin'), { recursive: true });
-    await writeFile(join(cwd, 'my-cool-plugin', 'scaffold.ts'), '// stub\n', 'utf8');
-
-    await expect(guard(makePorts(), answers)).resolves.toBeUndefined();
-  });
-});
-
 // `scaffold synth` is a requirement of a usable result, so it runs in
-// `postWrite` (which rolls back on failure) right after the guard; `postInit`
-// keeps only the informational "Next:" banner.
+// `postWrite` (which rolls back on failure); `postInit` keeps only the
+// informational "Next:" banner. Both run in the target directory.
 describe('plugin-scaffold — hook stages', () => {
-  const hooks = () => compileScaffold(definition as ScaffoldDefinition, new JsonLogicExpressionEvaluator()).hooks;
+  const ANSWERS = { pluginId: 'my-cool-plugin', displayName: 'X', description: 'Y', author: 'Z' };
 
-  it('postWrite is [guard, synth] and postInit is [banner] with no synth', async () => {
-    const h = hooks();
-    expect(h?.postWrite).toHaveLength(2);
-    expect(h?.postInit).toHaveLength(1);
+  interface RecordedRun {
+    command: string;
+    args: string[];
+    options: { cwd?: string } | undefined;
+  }
 
-    const answers = { pluginId: 'my-cool-plugin', displayName: 'X', description: 'Y', author: 'Z' };
-    const calls = async (handlers: NonNullable<typeof h>['postWrite']) => {
-      const recorded: Array<{ command: string; args: string[] }> = [];
-      const ports = {
-        processRunner: {
-          run: async (command: string, args: string[]) => {
-            recorded.push({ command, args });
-          },
+  /** Runs every handler of one stage against a recording process runner. */
+  async function recordStage(stage: 'postWrite' | 'postInit', targetDir: string, answers = ANSWERS): Promise<RecordedRun[]> {
+    const { hooks } = compileScaffold(definition as ScaffoldDefinition, new JsonLogicExpressionEvaluator());
+    const recorded: RecordedRun[] = [];
+    const ports = {
+      processRunner: {
+        run: async (command: string, args: string[], options?: { cwd?: string }) => {
+          recorded.push({ command, args, options });
         },
-      } as unknown as HookPorts;
-      for (const handler of handlers ?? []) await handler(ports, answers);
-      return recorded;
-    };
+      },
+    } as unknown as HookPorts;
+    for (const handler of hooks?.[stage] ?? []) await handler(ports, answers, { targetDir });
+    return recorded;
+  }
 
-    const writeCalls = await calls(h?.postWrite);
-    expect(writeCalls[0]!.command).toBe('node');
-    expect(writeCalls[1]).toEqual({ command: 'stackfold', args: ['scaffold', 'synth', 'my-cool-plugin'] });
+  it('postWrite is only "stackfold scaffold synth ." in the target directory', async () => {
+    await expect(recordStage('postWrite', '/work/any folder')).resolves.toEqual([
+      { command: 'stackfold', args: ['scaffold', 'synth', '.'], options: { cwd: '/work/any folder' } },
+    ]);
+  });
 
-    const initCalls = await calls(h?.postInit);
-    expect(initCalls).toHaveLength(1);
-    expect(initCalls[0]!.command).toBe('node');
-    expect(JSON.stringify(initCalls)).not.toContain('synth');
-    expect(JSON.stringify(initCalls)).toContain('Next: stackfold plugin register my-cool-plugin/scaffold.json');
+  it('postInit is only the banner, in the target directory, and its script does not depend on any answer', async () => {
+    const calls = await recordStage('postInit', '/work/any folder');
+    expect(calls).toEqual([{ command: 'node', args: ['-e', expect.any(String)], options: { cwd: '/work/any folder' } }]);
+
+    const hostile = "');process.exit(9);('";
+    const otherAnswers = { pluginId: hostile, displayName: hostile, description: hostile, author: hostile };
+    await expect(recordStage('postInit', '/work/any folder', otherAnswers)).resolves.toEqual(calls);
+  });
+
+  it('the banner prints the register command with the quoted absolute path of scaffold.json', async () => {
+    const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'stackfold-plugin-scaffold-banner-')));
+    try {
+      const targetDir = join(root, "my plugin's folder");
+      await mkdir(targetDir);
+      // The generated plugin is an ES module package: the script must run inside one too.
+      await writeFile(join(targetDir, 'package.json'), '{"type":"module"}', 'utf8');
+      const [banner] = await recordStage('postInit', targetDir);
+
+      const output = execFileSync(process.execPath, banner!.args, { cwd: banner!.options?.cwd, encoding: 'utf8' });
+
+      expect(output).toBe(`\nNext: stackfold plugin register "${join(targetDir, 'scaffold.json')}"\n\n`);
+    } finally {
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
   });
 });
 

@@ -475,11 +475,8 @@ register anywhere:
 stackfold init plugin-scaffold ./my-plugin
 ```
 
-**The directory argument must match the `pluginId` answer** (default
-`my-plugin`, which is why the example above works). If it doesn't, the
-plugin's `postWrite` hook fails with a message ending in `Re-run:
-stackfold init plugin-scaffold <pluginId>` — rerun `init` with the
-directory and the `pluginId` answer set to the same value.
+The plugin is created in the directory you pass. The directory can have any
+name, spaces included: it is independent of the `pluginId` answer.
 
 It scaffolds a new, standalone plugin at `./my-plugin/`, authored as a TS
 `scaffold.ts` (importing the authoring DSL from the installed `stackfold`
@@ -487,7 +484,12 @@ package itself — see [Authoring a plugin without a repo
 checkout](#authoring-a-plugin-without-a-repo-checkout) below) plus
 sibling `.hbs` templates and its own `package.json`, synthesizes its
 canonical `scaffold.json` via a real `stackfold scaffold synth` call, and
-prints the exact `stackfold plugin register` command to run next.
+prints the exact `stackfold plugin register` command to run next. The
+command has the absolute path of the generated file, in quotes:
+
+```text
+Next: stackfold plugin register "C:\work\My Plugin\scaffold.json"
+```
 
 The synth step runs while `init` is still writing. If it fails, `init`
 rolls back the files it wrote and keeps the (empty) target directory;
@@ -1085,7 +1087,7 @@ compose/process action under `hooks`, is a validation error.
 | `gitInit` | process | `steps` | `{}` (no params) |
 | `patchFile` | hook | `hooks` only | `{ path: string, anchor: string, insert: string, position: "before" \| "after" }` |
 | `deriveAnswer` | hook | `hooks` only | `{ from: string, to: string, transform: "npm-slug" \| "js-identifier-suffix" \| "current-year", suffix?: string }` |
-| `runHookCommand` | hook | `hooks` only | `{ command: string, args?: string[] }` |
+| `runHookCommand` | hook | `hooks` only | `{ command: string, args?: string[], cwd?: "invocation" \| "target" }` |
 
 Details and literal-field exceptions, per action:
 
@@ -1127,9 +1129,17 @@ Details and literal-field exceptions, per action:
   **required** for this transform and appended to disambiguate from real
   globals), or `current-year` (ignores `from`, writes the current year).
   `from`/`to`/`transform`/`suffix` are always literal.
-- **`runHookCommand`** *(hook only)* — runs `command`/`args` with no
-  `cwd` override (inherits the real invoking process's cwd) — unlike
-  `runCommand`, which always runs inside the generated project.
+- **`runHookCommand`** *(hook only)* — runs `command` with `args`. The
+  optional `cwd` field sets where it runs:
+  - `"invocation"` (default) — the directory where `stackfold` was invoked.
+  - `"target"` — the generated project's directory. It works in `postWrite`
+    and `postInit`. In `preInit` it fails, because the directory may not
+    exist yet.
+
+  `cwd` is always literal: paths and expressions are rejected. The value is
+  checked when the hook runs, not by `synth` or `register`. `cwd` requires
+  stackfold 2.11.0 or later. Earlier versions ignore it without a warning and
+  run the command where `stackfold` was invoked.
 
 #### Placeholders and literal braces
 

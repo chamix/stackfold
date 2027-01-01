@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { execa } from 'execa';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { runPluginList, runPluginRegister, runPluginUnregister, type PluginCommandDependencies } from '../../src/cli/commands/plugin.js';
 import { runList } from '../../src/cli/commands/list.js';
@@ -140,6 +141,66 @@ function compositeRegistry() {
   return new CompositePluginRegistry([staticRegistry, dynamicRegistry]);
 }
 
+/**
+ * Runs hook commands for real, in the directory each one asks for, with two substitutions:
+ *   - The bare `stackfold` becomes this repo's built CLI: nothing puts an installed `stackfold` on PATH here
+ *     (`scripts/smoke-pack.mjs` covers the installed one). It stays a separate process on purpose: loading the plugin
+ *     inside this long-lived worker keeps its directory locked on Windows, and the cleanup then fails with EBUSY.
+ *   - The output of `node` is captured instead of inherited, so a test can read the command it prints.
+ */
+function hookCommandRunner(printed: string[]): ProcessRunner {
+  const real = new ExecaProcessRunner();
+  return {
+    async run(command, args, options) {
+      if (command === 'stackfold') {
+        await real.run('node', [join(REPO_ROOT, 'dist', 'cli', 'index.js'), ...args], options);
+        return;
+      }
+      if (command === 'node') {
+        const { stdout } = await execa(command, args, { cwd: options?.cwd });
+        printed.push(stdout);
+        return;
+      }
+      await real.run(command, args, options);
+    },
+  };
+}
+
+/** `stackfold init plugin-scaffold <directory>`, run from `invocationDir` like a user's shell would. */
+async function initPluginScaffold(opts: { pluginId: string; directory: string; invocationDir: string }) {
+  const printed: string[] = [];
+  const initStderr: string[] = [];
+  const deps: InitCommandDependencies = {
+    // `plugin-scaffold` is a built-in, unlike everything else these tests register.
+    registry: new StaticPluginRegistry([compileScaffold(pluginScaffoldDefinition, evaluator)]),
+    ports: {
+      prompter: {
+        ask: async () => ({
+          pluginId: opts.pluginId,
+          displayName: 'Hello From Plugin Scaffold',
+          description: 'A plugin authored without a stackfold repo checkout, via plugin-scaffold.',
+          author: 'Integration test',
+        }),
+      },
+      fileWriter: new NodeFileWriter(),
+      processRunner: hookCommandRunner(printed),
+    },
+    opener: { open: async () => {} },
+    cwd: () => opts.invocationDir,
+    stdout: () => {},
+    stderr: (l) => initStderr.push(l),
+  };
+
+  const originalCwd = process.cwd();
+  process.chdir(opts.invocationDir);
+  try {
+    const initCode = await runInit('plugin-scaffold', opts.directory, deps, { open: false });
+    return { initCode, initStderr, printed: printed.join('\n') };
+  } finally {
+    process.chdir(originalCwd);
+  }
+}
+
 describe('external plugin — plugin-scaffold-authored (ARCH-003 follow-up)', () => {
   // The installed package, shared by these tests and only read by them. Each project directory sits below it, so Node
   // finds this `node_modules` by walking up, as it does from a subdirectory of any real project.
@@ -163,139 +224,10 @@ describe('external plugin — plugin-scaffold-authored (ARCH-003 follow-up)', ()
     'plugin-scaffold generates a standalone, no-checkout plugin that can itself be registered and unregistered',
     async () => {
       const pluginId = 'hello-from-plugin-scaffold';
-      // directory === pluginId, by design (ARCH-003 Decision 3's confirmed convention).
+      // The common case: a directory named after the plugin.
       const targetDir = join(projectDir, pluginId);
 
-      const realProcessRunner = new ExecaProcessRunner();
-      // Hybrid ProcessRunner (Windows EBUSY root-caused via a real Windows
-      // run -- two earlier theories here were tried and ruled out by real
-      // evidence; see below): the `stackfold scaffold synth <pluginId>`
-      // step shells out to a REAL node subprocess running this repo's own
-      // built `dist/cli/index.js` -- never `runScaffoldSynth()` in-process,
-      // and never a bare `stackfold` command (this test runs inside the
-      // repo's own `node_modules` context, which has no global/linked
-      // `stackfold` bin on PATH; that specific gap -- an npm consumer's
-      // *installed* bin resolving from PATH -- is what
-      // `scripts/e2e-plugin-scaffold-playground.mjs` already proves
-      // separately, against a real packed tarball). The two `node -e`
-      // `postWrite`/`postInit` hook steps (plugin-scaffold's own
-      // `scaffold.ts`) stay intercepted and re-implemented in-process below
-      // -- they never dynamically `import()` anything under `projectDir`
-      // (one is an `fs.existsSync` check, the other a `console.log`), so
-      // there is nothing for them to hold onto.
-      //
-      // Root-cause history (two ruled-out theories, kept here so a future
-      // reader doesn't re-try them): (1) a real `node -e` child's cwd
-      // sitting inside `projectDir` while `runHookCommand` omits `cwd`
-      // (`core/authoring.ts`'s header comment) -- plausible, but
-      // intercepting both `node -e` steps so NO real child ever ran with
-      // that cwd made no difference on a real Windows run, ruling it out.
-      // (2) `tsImport()` (`tsx/esm/api`, used by the in-process
-      // `runScaffoldSynth()` to load `scaffold.ts` and, through its own
-      // `import 'stackfold/authoring'`, the whole copied
-      // `node_modules/stackfold/dist` tree) never calling the `unregister()`
-      // its own `register()` hands back, leaving its ESM loader hooks
-      // registered for the rest of the process's life -- also plausible,
-      // also tried (`register()` + `.import()` + explicit `.unregister()`
-      // in `scaffoldSynth.ts`), also made no difference on a real Windows
-      // run. That same run, with a diagnostic wait inserted right before
-      // this file's shared `afterEach` cleanup (15s, then 50s), STILL
-      // failed identically -- ruling out "transient, just needs more time"
-      // (antivirus/OS scan settling) too: whatever holds the directory is
-      // held for the process's whole remaining life, not released by
-      // waiting.
-      //
-      // What actually fits every real-Windows data point: the ONE thing
-      // that's different about this step, versus the otherwise-identical
-      // `tests/integration/scaffold-synth-cli.test.ts` (which also
-      // `tsImport()`s a `scaffold.ts` under its own tmpdir, then `rm()`s
-      // that tmpdir right after, with no retry at all, and never fails) --
-      // is running that import *in the very same long-lived Vitest worker
-      // process* that then tries to delete the directory, for a MUCH
-      // larger import graph (the whole copied `dist/` + `zod`, not two
-      // small fixture files). A real `stackfold scaffold synth` invocation
-      // is its own OS process that exits completely before a user's shell
-      // ever gets to delete anything -- so running it as a real, separate
-      // `node` child process here (not in-process) reproduces that same
-      // guarantee: whatever Windows-side state the import left behind is
-      // released when the child exits, deterministically, well before this
-      // test's own `afterEach` runs.
-      const hybridProcessRunner: ProcessRunner = {
-        async run(command, args, options) {
-          if (command === 'stackfold' && args[0] === 'scaffold' && args[1] === 'synth') {
-            const cliEntry = join(REPO_ROOT, 'dist', 'cli', 'index.js');
-            await realProcessRunner.run('node', [cliEntry, 'scaffold', 'synth', args[2]], options);
-            return;
-          }
-          if (command === 'node' && args[0] === '-e') {
-            const script = String(args[1] ?? '');
-            // (1) postWrite fail-fast guard -- see plugin-scaffold's own
-            // scaffold.ts header comment ("postWrite hook"). Re-implemented
-            // here as the real fs check it performs, not a no-op: a real
-            // directory/pluginId mismatch must still fail this test the
-            // same way it would fail a real `stackfold init`.
-            if (script.includes('after writing files, but it is missing')) {
-              const expected = join(process.cwd(), pluginId, 'scaffold.ts');
-              if (!existsSync(expected)) {
-                throw new Error(
-                  `plugin-scaffold: expected to find "${expected}" after writing files, but it is missing. This means the init directory argument did not match the pluginId answer ("${pluginId}"). Re-run: stackfold init plugin-scaffold ${pluginId}`
-                );
-              }
-              return;
-            }
-            // (2) postInit "next command" banner -- purely informational
-            // (`console.log`), nothing this test asserts on; safe to no-op.
-            return;
-          }
-          await realProcessRunner.run(command, args, options);
-        },
-      };
-
-      const initStdout: string[] = [];
-      const initStderr: string[] = [];
-
-      // `plugin-scaffold` is a built-in, so unlike the other tests in this
-      // file (which deliberately test against zero built-ins), this one
-      // registry really needs it -- same compile-from-scaffold.js wiring
-      // `src/cli/index.ts` itself uses (its `validate` closures must stay
-      // live, never compiled from `scaffold.json`).
-      const registryWithPluginScaffold = new CompositePluginRegistry([
-        new StaticPluginRegistry([compileScaffold(pluginScaffoldDefinition, evaluator)]),
-        new DynamicPluginRegistry({ evaluator, cwd: () => projectDir }),
-      ]);
-
-      const initDeps: InitCommandDependencies = {
-        registry: registryWithPluginScaffold,
-        ports: {
-          prompter: {
-            ask: async () => ({
-              pluginId,
-              displayName: 'Hello From Plugin Scaffold',
-              description: 'A plugin authored without a stackfold repo checkout, via plugin-scaffold.',
-              author: 'Integration test',
-            }),
-          },
-          fileWriter: new NodeFileWriter(),
-          processRunner: hybridProcessRunner,
-        },
-        opener: { open: async () => {} },
-        cwd: () => projectDir,
-        stdout: (l) => initStdout.push(l),
-        stderr: (l) => initStderr.push(l),
-      };
-
-      // `runHookCommand` steps run with no cwd override -- they inherit the
-      // real invoking process's cwd -- so this test chdirs into projectDir
-      // for the duration of `runInit`, the same way a real user running
-      // `stackfold init plugin-scaffold <id>` from `projectDir` would.
-      const originalCwd = process.cwd();
-      process.chdir(projectDir);
-      let initCode: number;
-      try {
-        initCode = await runInit('plugin-scaffold', targetDir, initDeps, { open: false });
-      } finally {
-        process.chdir(originalCwd);
-      }
+      const { initCode, initStderr } = await initPluginScaffold({ pluginId, directory: targetDir, invocationDir: projectDir });
 
       expect(initStderr).toEqual([]);
       expect(initCode).toBe(0);
@@ -349,6 +281,45 @@ describe('external plugin — plugin-scaffold-authored (ARCH-003 follow-up)', ()
     },
     // A real `synth` pass in a child process; generous since it varies
     // meaningfully with the load on the machine.
+    60000
+  );
+
+  it(
+    'plugin-scaffold works in a directory with a space and a name other than the plugin id, invoked from elsewhere',
+    async () => {
+      const pluginId = 'any-folder-plugin';
+      const invocationDir = join(projectDir, 'invoked-here');
+      const targetDir = join(projectDir, 'plugins', 'My Plugin Folder');
+      await mkdir(invocationDir);
+      await writeFile(join(invocationDir, 'package.json'), '{"private":true}', 'utf8');
+
+      const { initCode, initStderr, printed } = await initPluginScaffold({
+        pluginId,
+        directory: join('..', 'plugins', 'My Plugin Folder'),
+        invocationDir,
+      });
+
+      expect(initStderr).toEqual([]);
+      expect(initCode).toBe(0);
+      const scaffoldJsonPath = join(targetDir, 'scaffold.json');
+      expect(JSON.parse(await readFile(scaffoldJsonPath, 'utf8'))).toMatchObject({ id: pluginId });
+      // Nothing was written where the command was invoked.
+      await expect(readdir(invocationDir)).resolves.toEqual(['package.json']);
+
+      const registerPath = /^Next: stackfold plugin register "(.+)"$/m.exec(printed)?.[1];
+      expect(registerPath).toBe(scaffoldJsonPath);
+
+      // The printed command as is, so it registers for the user: that user's home is a temporary directory.
+      const home = join(projectDir, 'home');
+      await mkdir(home);
+      const env = { ...process.env, HOME: home, USERPROFILE: home };
+      const cli = (...args: string[]) =>
+        execFileAsync(process.execPath, [join(REPO_ROOT, 'dist', 'cli', 'index.js'), ...args], { cwd: invocationDir, env, encoding: 'utf8' });
+      await cli('plugin', 'register', registerPath!);
+      const list = await cli('list');
+      expect(list.stderr).toBe('');
+      expect(list.stdout).toContain(pluginId);
+    },
     60000
   );
 
@@ -426,7 +397,7 @@ export default defineScaffold({
       await expect(importInPlainNode('stackfold/authoring', authorDir)).resolves.toBe(ownCopyOf('authoring', 'index.js'));
 
       // Real `node` child process running this repo's own built CLI — same
-      // reasoning as the hybrid runner above (a real `stackfold scaffold
+      // reasoning as `hookCommandRunner` above (a real `stackfold scaffold
       // synth` invocation is its own OS process; `tsImport()`ing the whole
       // copied `dist/` + `zod` + `handlebars` tree inside this long-lived
       // Vitest worker risks the same real-Windows EBUSY history documented

@@ -17,9 +17,8 @@ import pluginScaffoldDefinition from '../../src/plugins/plugin-scaffold/scaffold
  * orchestrator rolls back, so a failed synth must not leave a half-made
  * plugin behind (default), and `--keep-on-failure` must still keep the files.
  *
- * Real: orchestrator, `NodeFileWriter`, `NodeFileRemover`, and the guard's
- * `node -e` (run by the real `ExecaProcessRunner`). Declared double: the
- * `stackfold scaffold synth` command is made to fail. The behavior under test
+ * Real: orchestrator, `NodeFileWriter` and `NodeFileRemover`. Declared double:
+ * the `stackfold scaffold synth` command is made to fail. The behavior under test
  * is the rollback, not the spawn of a `stackfold` binary (that one is proven
  * by `smoke:pack` / `e2e:plugin-scaffold`).
  */
@@ -39,12 +38,17 @@ afterEach(async () => {
   await rm(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-function makeDeps(synthCalls: string[]): InitCommandDependencies & { stderrLines: string[] } {
+interface SynthCall {
+  args: string[];
+  cwd: string | undefined;
+}
+
+function makeDeps(synthCalls: SynthCall[]): InitCommandDependencies & { stderrLines: string[] } {
   const real = new ExecaProcessRunner();
   const processRunner: ProcessRunner = {
     async run(command, args, options) {
       if (command === 'stackfold' && args[0] === 'scaffold' && args[1] === 'synth') {
-        synthCalls.push(String(args[2]));
+        synthCalls.push({ args, cwd: options?.cwd });
         throw new Error('simulated "stackfold scaffold synth" failure');
       }
       await real.run(command, args, options);
@@ -70,9 +74,9 @@ function makeDeps(synthCalls: string[]): InitCommandDependencies & { stderrLines
 }
 
 async function runFailingInit(keepOnFailure: boolean) {
-  const synthCalls: string[] = [];
+  const synthCalls: SynthCall[] = [];
   const deps = makeDeps(synthCalls);
-  // The hook commands inherit the process cwd (same as `external-plugin-scaffold.test.ts`).
+  // Invoked from the parent of the target directory, like a user would.
   process.chdir(projectDir);
   let code: number;
   try {
@@ -89,7 +93,7 @@ describe('plugin-scaffold — a failing "scaffold synth" rolls the init back', (
     async () => {
       const { code, deps, synthCalls } = await runFailingInit(false);
 
-      expect(synthCalls).toEqual([PLUGIN_ID]);
+      expect(synthCalls).toEqual([{ args: ['scaffold', 'synth', '.'], cwd: join(projectDir, PLUGIN_ID) }]);
       expect(code).toBe(1);
       expect(deps.stderrLines.join('\n')).toContain('simulated "stackfold scaffold synth" failure');
       expect(deps.stderrLines.join('\n')).toContain('Rolled back 4 file(s)');
