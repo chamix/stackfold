@@ -5,6 +5,44 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.11.0] - 2027-01-01
+
+### Added
+
+- **A warning for placeholders that nothing provides.** `stackfold scaffold synth`
+  and `stackfold plugin register` name the file and the placeholder, for example a
+  typo, or a `${{ matrix.node }}` that was meant literally. They also warn about a
+  template that doesn't compile. The exit code and the generated files do not
+  change. **In 3.0.0 an unknown placeholder will be an error.**
+- `runHookCommand` accepts `cwd: "target"`, which runs the command in the
+  generated project's directory. The default is still the directory where
+  `stackfold` was invoked.
+- `postWrite` and `postInit` hook handlers receive a third argument,
+  `{ targetDir }`.
+
+### Changed
+
+- **`plugin-scaffold` works in a directory with any name.** It no longer has to
+  match the plugin id. The `plugin register` command it prints now has the
+  absolute path of the generated file.
+- `runCommand('npm', ['run', 'build'])` in a `scaffold.ts` warns that its
+  arguments are ignored and shows the correct form. **In 3.0.0 this will be an
+  error.**
+- When `scaffold synth` fails and the nearest `package.json` doesn't declare
+  `"type": "module"`, the error says so and names the file.
+- The "unknown stack" error of `init` and `info` explains where a plugin
+  registered with `--project` can be found.
+- `runHookCommand` no longer ignores a `cwd` field. It was never documented, but
+  a plugin that already has one is affected: `"target"` now takes effect, and any
+  value other than `"invocation"` or `"target"` makes the hook fail.
+- The README explains how to write a literal `{{`, how several steps can write the
+  same file, and what stays on disk after a failure.
+
+### Fixed
+
+- Mounting a fragment changed escaped placeholders such as `\{{ name }}` when the
+  fragment had a question with that name. They now stay as written.
+
 ## [2.10.1] - 2026-12-30
 
 ### Fixed
