@@ -156,7 +156,14 @@ export interface HookPorts {
   processRunner: ProcessRunner;
 }
 
-export type HookHandler = (ports: HookPorts, answers: Answers) => void | Promise<void>;
+/** What a `postWrite`/`postInit` handler knows about the run besides its answers. */
+export interface HookContext {
+  /** The directory being scaffolded, as an absolute path in a CLI run. */
+  targetDir: string;
+}
+
+/** `context` is absent in `preInit`: the target directory may not exist yet. */
+export type HookHandler = (ports: HookPorts, answers: Answers, context?: HookContext) => void | Promise<void>;
 
 export interface StackfoldPlugin {
   readonly id: string;

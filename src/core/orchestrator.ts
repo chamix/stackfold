@@ -34,6 +34,7 @@ import type { FileRemover, FileWriter, ProcessRunner, Prompter } from './ports.j
 import type {
   AnswerValue,
   Answers,
+  HookContext,
   HookName,
   HookPorts,
   PostActionDefinition,
@@ -225,6 +226,7 @@ export async function runPlugin(
     processRunner: ports.processRunner,
   };
 
+  // No context here: the target directory may not exist yet.
   await runHooks('preInit', plugin.hooks, hookPorts, answers, []);
 
   const blueprint = plugin.buildBlueprint(answers);
@@ -240,7 +242,7 @@ export async function runPlugin(
   }
 
   try {
-    await runHooks('postWrite', plugin.hooks, hookPorts, answers, filesWritten);
+    await runHooks('postWrite', plugin.hooks, hookPorts, answers, filesWritten, { targetDir });
   } catch (err) {
     throw await attachRollback(err, targetDir, ports, options?.keepOnFailure ?? false);
   }
@@ -252,7 +254,7 @@ export async function runPlugin(
     ports.processRunner
   );
 
-  await runHooks('postInit', plugin.hooks, hookPorts, answers, filesWritten);
+  await runHooks('postInit', plugin.hooks, hookPorts, answers, filesWritten, { targetDir });
 
   return {
     targetDir,
@@ -394,14 +396,15 @@ async function runHooks(
   hooks: StackfoldPlugin['hooks'],
   ports: HookPorts,
   answers: Answers,
-  filesWritten: string[]
+  filesWritten: string[],
+  context?: HookContext
 ): Promise<void> {
   const handlers = hooks?.[hookName];
   if (!handlers || handlers.length === 0) return;
 
   for (const [index, handler] of handlers.entries()) {
     try {
-      await handler(ports, answers);
+      await handler(ports, answers, context);
     } catch (cause) {
       throw new HookError(hookName, index, cause, filesWritten);
     }

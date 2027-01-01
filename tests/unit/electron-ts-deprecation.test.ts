@@ -242,7 +242,7 @@ describe('other 4 built-ins — list/info text stays byte-identical (I2/I3: no c
       'Plugin Scaffold (plugin-scaffold)',
       'Scaffolds a standalone stackfold plugin that needs no repository checkout: a TypeScript scaffold.ts using the "stackfold/authoring" API, compiled with `stackfold scaffold synth`. Prints the `stackfold plugin register` command to run next.',
       '',
-      'Generates a standalone stackfold plugin: a TypeScript scaffold.ts plus sibling .hbs templates and its own package.json ("type": "module"), importing the authoring API from the installed "stackfold" package — no repository checkout needed. Compiles its scaffold.json with `stackfold scaffold synth`, then prints the exact `stackfold plugin register` command to run next. Run `stackfold init plugin-scaffold <pluginId>` from the directory the new plugin should be created in (its own root ends up being exactly that directory).',
+      'Generates a standalone stackfold plugin: a TypeScript scaffold.ts plus sibling .hbs templates and its own package.json ("type": "module"), importing the authoring API from the installed "stackfold" package — no repository checkout needed. Compiles its scaffold.json with `stackfold scaffold synth`, then prints the exact `stackfold plugin register` command to run next. Run `stackfold init plugin-scaffold <directory>`: the plugin is created in that directory, which can have any name.',
       '',
       'Questions:',
       '  pluginId (input): Plugin id (kebab-case, e.g. "my-cool-plugin") [default: my-plugin]',

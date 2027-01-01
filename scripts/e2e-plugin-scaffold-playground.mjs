@@ -23,7 +23,7 @@
  *   4. Confirm the generated `scaffold.ts`'s `import ... from
  *      'stackfold/authoring'` really resolves against the installed
  *      package (step 3's own `postWrite` hook already runs `stackfold
- *      scaffold synth <pluginId>`, which loads and executes that import;
+ *      scaffold synth .` in the plugin's directory, which loads and executes that import;
  *      this script also re-runs `scaffold synth` explicitly afterward as
  *      an idempotency check).
  *      Also installs the tarball and the declared `vitest` inside the

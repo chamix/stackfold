@@ -12,6 +12,8 @@ import {
 import type { FileRemover, FileWriter, ProcessRunner, Prompter } from '../../src/core/ports.js';
 import type {
   Answers,
+  HookContext,
+  HookHandler,
   HookName,
   HookPorts,
   PostActionDefinition,
@@ -35,7 +37,7 @@ type Call =
   | { step: 'hook'; name: HookName; index: number };
 
 /** A test's own hook body — invoked after the harness records the 'hook' call. */
-type HookBody = (ports: HookPorts, answers: Answers) => void | Promise<void>;
+type HookBody = HookHandler;
 
 interface Harness {
   calls: Call[];
@@ -73,9 +75,9 @@ function harness(opts: {
     ? (Object.fromEntries(
         (Object.entries(opts.hooks) as [HookName, HookBody[]][]).map(([name, bodies]) => [
           name,
-          bodies.map((body, index) => async (ports: HookPorts, answers: Answers) => {
+          bodies.map((body, index) => async (ports: HookPorts, answers: Answers, context?: HookContext) => {
             calls.push({ step: 'hook', name, index });
-            await body(ports, answers);
+            await body(ports, answers, context);
           }),
         ])
       ) as NonNullable<StackfoldPlugin['hooks']>)
@@ -745,6 +747,31 @@ describe('runPlugin — ARCH-001 hook invocation points (preInit/postWrite/postI
     expect(seenAnswers.preInit).toEqual({ name: 'demo' });
     expect(seenAnswers.postWrite).toBe(seenAnswers.preInit);
     expect(seenAnswers.postInit).toBe(seenAnswers.preInit);
+  });
+
+  it('passes { targetDir } to every postWrite and postInit handler, and no context to preInit', async () => {
+    const seen: Array<[HookName, HookContext | undefined]> = [];
+    const record =
+      (name: HookName): HookBody =>
+      (_ports, _answers, context) => {
+        seen.push([name, context]);
+      };
+    const h = harness({
+      hooks: {
+        preInit: [record('preInit')],
+        postWrite: [record('postWrite'), record('postWrite')],
+        postInit: [record('postInit')],
+      },
+    });
+
+    await runPlugin(h.plugin, TARGET, h.ports);
+
+    expect(seen).toEqual([
+      ['preInit', undefined],
+      ['postWrite', { targetDir: TARGET }],
+      ['postWrite', { targetDir: TARGET }],
+      ['postInit', { targetDir: TARGET }],
+    ]);
   });
 
   it('wraps a thrown preInit hook in HookError, naming the hook and the handler index', async () => {

@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -8,25 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 /**
- * FIX-005 end-to-end (symptom 1): real CLI as a child process, no build
- * step — `tsx` running `src/cli/index.ts` directly, same pattern as
- * `electron-stackfold-validation-cli.test.ts`/`plugin-project-config-subdir-cli.test.ts`.
- * Before this fix, `plugin-scaffold`'s `postWrite` guard compared the
- * *padded* stored `pluginId` against the real written directory and failed
- * with a message blaming the `init` directory argument, then rolled the
- * write back. After this fix the stored `pluginId` is trimmed by
- * `core/orchestrator.ts`'s `resolveAnswers()` before the guard ever runs, so
- * a padded answer with a matching (unpadded) directory argument succeeds.
+ * A padded `pluginId` answer is stored trimmed, end to end: real CLI as a
+ * child process, no build step (`tsx` running `src/cli/index.ts`), checked on
+ * the generated files.
  *
- * `plugin-scaffold`'s `postInit` hook also runs a real `stackfold scaffold
- * synth <pluginId>` command (`core/authoring.ts`'s `runHookCommand`,
- * resolved via `ports.processRunner.run()` -> the real `ExecaProcessRunner`
- * for a real CLI run) against whatever `stackfold` binary PATH resolution
- * finds — unrelated to this fix and not installed globally in this test
- * environment. A tiny no-op `stackfold` shim is put on the child's PATH
- * (ahead of everything else) purely so `postInit` succeeds and the process
- * exits 0, exactly as the spec's acceptance criterion requires; it has
- * nothing to do with the behavior under test (the `postWrite` guard).
+ * `plugin-scaffold` also runs a bare `stackfold scaffold synth .`, which is not
+ * what this test is about and is not installed here. A no-op `stackfold` goes
+ * first on the child's PATH so that step succeeds.
  */
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -88,9 +75,9 @@ afterEach(async () => {
   await rm(fakeBin, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-describe('plugin-scaffold — real CLI, padded pluginId vs. matching directory argument (FIX-005 symptom 1)', () => {
+describe('plugin-scaffold — real CLI, padded pluginId', () => {
   it(
-    'a padded pluginId answer with a matching (unpadded) directory argument succeeds end to end',
+    'a padded pluginId answer reaches the generated files trimmed',
     async () => {
       const path = `${fakeBin}${delimiter}${process.env.PATH ?? ''}`;
 
@@ -116,8 +103,8 @@ describe('plugin-scaffold — real CLI, padded pluginId vs. matching directory a
       );
 
       expect(result.code, `init failed:\n${result.output}`).toBe(0);
-      expect(result.output).not.toMatch(/did not match the pluginId answer/);
-      expect(existsSync(join(root, 'my-plugin', 'scaffold.ts'))).toBe(true);
+      await expect(readFile(join(root, 'my-plugin', 'scaffold.ts'), 'utf8')).resolves.toContain("id: 'my-plugin'");
+      expect(JSON.parse(await readFile(join(root, 'my-plugin', 'package.json'), 'utf8'))).toMatchObject({ name: 'my-plugin' });
     },
     60_000
   );

@@ -22,9 +22,10 @@
  * A third scenario, `global` (HALL-017), installs the same tarball with
  * `npm install -g <tarball> --prefix <tmp>` and drives the installed bin
  * from a work directory with no `node_modules` in any ancestor, which is
- * what a global or `npx` user has: `init plugin-scaffold <id>` (whose
+ * what a global or `npx` user has: `init plugin-scaffold <directory>` (whose
  * `postWrite` runs `stackfold scaffold synth` via PATH) must exit 0 and
- * leave `scaffold.json`, then a fixture with a `validate` closure is
+ * leave `scaffold.json` in a directory whose name has a space and is not the
+ * plugin id, then a fixture with a `validate` closure is
  * synthesized, its `scaffold.js` registered and `list` must show it. The generated
  * `package.json` is also read and must declare `devDependencies.stackfold` as
  * `^<packed version>`, `devDependencies.vitest` and `scripts.test` (declaration
@@ -269,6 +270,8 @@ async function checkGlobalInstall({ label, tmpRoot, tarballPath, env, expectedVe
 
   log(label, 'Running the globally installed binary: "init plugin-scaffold" from a directory with no node_modules above it...');
   const pluginId = 'smoke-global-plugin';
+  // Not the plugin id, and with a space: the directory can have any name.
+  const pluginDirName = 'smoke global folder';
   const answers = {
     pluginId,
     displayName: 'Smoke Global Plugin',
@@ -278,11 +281,11 @@ async function checkGlobalInstall({ label, tmpRoot, tarballPath, env, expectedVe
   const initResult = await cli(
     'init',
     'plugin-scaffold',
-    pluginId,
+    pluginDirName,
     '--no-open',
     ...Object.entries(answers).flatMap(([key, value]) => ['--answer', `${key}=${value}`])
   );
-  const scaffoldJsonPath = join(workDir, pluginId, 'scaffold.json');
+  const scaffoldJsonPath = join(workDir, pluginDirName, 'scaffold.json');
   if (!existsSync(scaffoldJsonPath)) {
     throw new Error(
       `[${label}] "init plugin-scaffold" exited 0 but did not write "${scaffoldJsonPath}".\n` +
@@ -293,7 +296,7 @@ async function checkGlobalInstall({ label, tmpRoot, tarballPath, env, expectedVe
   // The generated package.json must declare what the generated files import: `stackfold` at a caret range of the
   // packed version (declaration only: nothing is installed, the new version may not be in the registry yet),
   // `vitest`, and a `test` script.
-  const generatedPackageJson = JSON.parse(await readFile(join(workDir, pluginId, 'package.json'), 'utf8'));
+  const generatedPackageJson = JSON.parse(await readFile(join(workDir, pluginDirName, 'package.json'), 'utf8'));
   const declaredStackfold = generatedPackageJson.devDependencies?.stackfold;
   if (
     declaredStackfold !== `^${expectedVersion}` ||
