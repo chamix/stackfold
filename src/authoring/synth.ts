@@ -51,7 +51,7 @@
  *
  * Edge-case invariant ("synth nunca escribe un scaffold.json parcial o
  * inválido" — spec, Step 0): the on-disk write only ever happens after
- * both the structural-validation and smoke-test checks pass, and even then
+ * the structural-validation, smoke-test and placeholder checks pass, and even then
  * via write-to-temp-then-rename, never a direct write to the final path —
  * so a failure partway through serialization/writing can never leave a
  * partial `scaffold.json` behind; a pre-existing file at that path (if
@@ -254,13 +254,20 @@ export interface SynthResult {
   droppedClosures: string[];
   /** New (SYNTH-001) — set only when a `scaffold.js` module was actually written alongside `scaffold.json`. */
   modulePath?: string;
-  /** Files whose template reads a name nothing provides, or does not compile. `[]` when none; never a reason to fail. */
-  placeholderProblems: PlaceholderProblem[];
 }
 
 /** The definition does not have the shape of a `ScaffoldDefinition`, as opposed to failing later on. */
 export class InvalidScaffoldDefinitionError extends Error {
   override readonly name = 'InvalidScaffoldDefinitionError';
+}
+
+/** Some templates read a name nothing provides, or do not compile. The caller words `problems` for its user. */
+export class PlaceholderProblemsError extends Error {
+  override readonly name = 'PlaceholderProblemsError';
+
+  constructor(readonly problems: PlaceholderProblem[]) {
+    super(`synth: ${problems.length} generated file(s) have a template with unknown placeholders or that does not compile`);
+  }
 }
 
 /**
@@ -285,6 +292,7 @@ export function synth(definition: ScaffoldDefinition, options: SynthOptions = {}
 
   validateStructurally(definition);
   smokeTest(definition, evaluator);
+  rejectPlaceholderProblems(definition);
 
   const outputPath = resolve(outDir, 'scaffold.json');
   const json = `${canonicalJson(definition)}\n`;
@@ -293,7 +301,6 @@ export function synth(definition: ScaffoldDefinition, options: SynthOptions = {}
   return {
     outputPath,
     droppedClosures: collectClosurePaths(definition),
-    placeholderProblems: findPlaceholderProblems(definition),
   };
 }
 
@@ -334,17 +341,17 @@ export async function synthWithModule(definition: ScaffoldDefinition, options: S
 
   validateStructurally(definition);
   smokeTest(definition, evaluator);
+  rejectPlaceholderProblems(definition);
 
   const jsonPath = resolve(outDir, 'scaffold.json');
   const jsPath = resolve(outDir, 'scaffold.js');
   const droppedClosures = collectClosurePaths(definition);
-  const placeholderProblems = findPlaceholderProblems(definition);
 
   if (droppedClosures.length === 0) {
     handleStaleModule(jsPath, stderr);
     const json = `${canonicalJson(definition)}\n`;
     writeJsonAtomic(jsonPath, json);
-    return { outputPath: jsonPath, droppedClosures: [], placeholderProblems };
+    return { outputPath: jsonPath, droppedClosures: [] };
   }
 
   if (!emitJs) {
@@ -353,7 +360,7 @@ export async function synthWithModule(definition: ScaffoldDefinition, options: S
     );
     const json = `${serializeWithSynthMarker(definition, droppedClosures, undefined)}\n`;
     writeJsonAtomic(jsonPath, json);
-    return { outputPath: jsonPath, droppedClosures, placeholderProblems };
+    return { outputPath: jsonPath, droppedClosures };
   }
 
   if (!options.scaffoldTsPath) {
@@ -371,7 +378,7 @@ export async function synthWithModule(definition: ScaffoldDefinition, options: S
   const jsonWithMarker = `${serializeWithSynthMarker(definition, droppedClosures, 'scaffold.js')}\n`;
   writeModulePairAtomic(jsPath, stagedModulePath, jsonPath, jsonWithMarker);
 
-  return { outputPath: jsonPath, modulePath: jsPath, droppedClosures, placeholderProblems };
+  return { outputPath: jsonPath, modulePath: jsPath, droppedClosures };
 }
 
 // ---------------------------------------------------------------------------
@@ -398,6 +405,12 @@ function smokeTest(definition: ScaffoldDefinition, evaluator: ExpressionEvaluato
   } catch (err) {
     throw new Error(`synth: compileScaffold() smoke test failed for "${definition.id}": ${toMessage(err)}`);
   }
+}
+
+/** Handlebars would write an unknown name as empty text, so this is the last chance to notice one. */
+function rejectPlaceholderProblems(definition: ScaffoldDefinition): void {
+  const problems = findPlaceholderProblems(definition);
+  if (problems.length > 0) throw new PlaceholderProblemsError(problems);
 }
 
 function canonicalJson(definition: ScaffoldDefinition): string {

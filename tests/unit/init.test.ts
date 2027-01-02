@@ -234,7 +234,7 @@ describe('runInit — argument handling (exit 1, nothing touched)', () => {
   });
 
   it('no terminal to prompt in and no answers given: exit 1 with a clear message, nothing touched', async () => {
-    const s = setup();
+    const s = setup({ questions: [{ id: 'x', message: 'X?', type: 'input' }] });
     s.deps.canPrompt = () => false;
 
     expect(await runInit('fake', 'my-app', s.deps)).toBe(1);
@@ -248,7 +248,7 @@ describe('runInit — argument handling (exit 1, nothing touched)', () => {
   });
 
   it('no terminal to prompt in but --answer given: runs normally', async () => {
-    const s = setup();
+    const s = setup({ questions: [{ id: 'x', message: 'X?', type: 'input' }] });
     s.deps.canPrompt = () => false;
 
     expect(await runInit('fake', 'my-app', s.deps, { answer: ['x=1'] })).toBe(0);
@@ -631,7 +631,7 @@ describe('runInit — non-interactive answers via --config / --answer (testing f
       return configPath;
     }
 
-    it('warns once, for --config and --answer together, in order and without duplicates', async () => {
+    it('fails with one line, for --config and --answer together, in order and without duplicates', async () => {
       const config = await writeConfig(JSON.stringify({ typo: 1, appName: 'App', shared: 'x' }));
       let received: Answers | undefined;
       const s = setup({ questions: QUESTIONS, onBuildBlueprint: (answers) => (received = answers) });
@@ -641,10 +641,13 @@ describe('runInit — non-interactive answers via --config / --answer (testing f
         answer: ['shared=y', 'foo=1', 'includeSettings=true', '10=x', 'foo=2'],
       });
 
-      expect(code).toBe(0);
-      expect(s.stderr).toEqual([`stackfold init: ignoring unknown answers: typo, shared, foo, 10. ${ASKS_FOR}`]);
-      expect(received).toEqual({ appName: 'App', includeSettings: true });
-      expect(s.writes).toHaveLength(2);
+      expect(code).toBe(1);
+      expect(s.stderr).toEqual([`stackfold init: unknown answers: typo, shared, foo, 10. ${ASKS_FOR}`]);
+      expect(s.stdout).toEqual([]);
+      expect(received).toBeUndefined();
+      expect(s.ensuredDirs).toEqual([]);
+      expect(s.writes).toEqual([]);
+      expect(s.runs).toEqual([]);
     });
 
     it('says nothing when every answer matches a question', async () => {
@@ -655,23 +658,33 @@ describe('runInit — non-interactive answers via --config / --answer (testing f
       expect(s.stderr).toEqual([]);
     });
 
-    it('warns before anything is generated', async () => {
+    it('fails before any hook runs and before anything is generated', async () => {
       const events: string[] = [];
-      const s = setup({ questions: QUESTIONS, onBuildBlueprint: () => events.push('blueprint') });
-      s.deps.stderr = () => events.push('warning');
+      const plugin: StackfoldPlugin = {
+        ...fakePlugin('fake', DEFAULT_BLUEPRINT, { questions: QUESTIONS, onBuildBlueprint: () => events.push('blueprint') }),
+        hooks: { preInit: [() => void events.push('preInit')] },
+      };
+      const s = setup();
+      s.deps.registry = { resolve: async () => plugin, list: async () => [plugin] };
+      s.deps.stderr = () => events.push('error');
 
       await runInit('fake', 'my-app', s.deps, { answer: [...VALID, 'typo=1'] });
+      expect(events).toEqual(['error']);
 
-      expect(events).toEqual(['warning', 'blueprint']);
+      // The same plugin without the typo, so the line above is known to prove something.
+      await runInit('fake', 'my-app', s.deps, { answer: VALID });
+      expect(events).toEqual(['error', 'preInit', 'blueprint']);
     });
 
-    it('still warns when the run then fails, so a misspelled required answer is explained', async () => {
+    it.each([
+      { label: 'a required answer is missing too', answer: ['appname=App', 'includeSettings=true'] },
+      { label: 'another answer is invalid too', answer: ['appname=App', 'appName=App', 'includeSettings=maybe'] },
+    ])('is the only error when $label', async ({ answer }) => {
       const s = setup({ questions: QUESTIONS });
 
-      expect(await runInit('fake', 'my-app', s.deps, { answer: ['appname=App', 'includeSettings=true'] })).toBe(1);
+      expect(await runInit('fake', 'my-app', s.deps, { answer })).toBe(1);
 
-      expect(s.stderr[0]).toBe(`stackfold init: ignoring unknown answers: appname. ${ASKS_FOR}`);
-      expect(s.stderr[1]).toMatch(/appName/);
+      expect(s.stderr).toEqual([`stackfold init: unknown answers: appname. ${ASKS_FOR}`]);
     });
 
     it('compares own keys only: names inherited from Object.prototype are unknown too', async () => {
@@ -680,19 +693,19 @@ describe('runInit — non-interactive answers via --config / --answer (testing f
 
       expect(
         await runInit('fake', 'my-app', s.deps, { config, answer: [...VALID, 'constructor=x', '__proto__=x'] })
-      ).toBe(0);
+      ).toBe(1);
 
       expect(s.stderr).toEqual([
-        `stackfold init: ignoring unknown answers: __proto__, toString, constructor. ${ASKS_FOR}`,
+        `stackfold init: unknown answers: __proto__, toString, constructor. ${ASKS_FOR}`,
       ]);
     });
 
     it('has a message of its own for a plugin with no questions', async () => {
       const s = setup();
 
-      expect(await runInit('fake', 'my-app', s.deps, { answer: ['x=1'] })).toBe(0);
+      expect(await runInit('fake', 'my-app', s.deps, { answer: ['x=1'] })).toBe(1);
 
-      expect(s.stderr).toEqual(['stackfold init: ignoring unknown answers: x. fake asks no questions.']);
+      expect(s.stderr).toEqual(['stackfold init: unknown answers: x. fake asks no questions.']);
     });
 
     it('stays on one readable line whatever the keys contain', async () => {
@@ -701,10 +714,10 @@ describe('runInit — non-interactive answers via --config / --answer (testing f
       );
       const s = setup({ questions: QUESTIONS });
 
-      expect(await runInit('fake', 'my-app', s.deps, { config, answer: VALID })).toBe(0);
+      expect(await runInit('fake', 'my-app', s.deps, { config, answer: VALID })).toBe(1);
 
       expect(s.stderr).toEqual([
-        'stackfold init: ignoring unknown answers: "a\\nb", "\\u001b[31mred", "c1\\u009b\\u2028\\u202e", "x, y", "", año. ' +
+        'stackfold init: unknown answers: "a\\nb", "\\u001b[31mred", "c1\\u009b\\u2028\\u202e", "x, y", "", año. ' +
           ASKS_FOR,
       ]);
     });
@@ -815,6 +828,23 @@ describe('runInit — post-init "open the project" prompt (UX-001, Task 044)', (
     await runInit('fake', 'my-app', s.deps);
 
     expect(s.openCalls).toEqual([resolve(CWD, 'my-app')]);
+  });
+
+  it('no terminal to prompt in and a plugin with no questions: generates the project and shows no prompt', async () => {
+    const s = setup();
+    s.deps.canPrompt = () => false;
+
+    expect(await runInit('fake', 'my-app', s.deps)).toBe(0);
+
+    expect(s.stderr).toEqual([]);
+    expect(s.writes).toHaveLength(2);
+    expect(s.askCalls).toEqual([]);
+    expect(s.openCalls).toEqual([]);
+
+    // With a terminal, the same plugin still gets the open-prompt.
+    s.deps.canPrompt = () => true;
+    expect(await runInit('fake', 'my-app', s.deps)).toBe(0);
+    expect(openPromptQuestion(s).id).toBe('openChoice');
   });
 
   it('"Open main file" calls opener.open() with targetDir joined with the blueprint\'s mainFile', async () => {

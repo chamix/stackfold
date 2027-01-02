@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 /**
  * What a program gets when it drives the real, *built* CLI
  * (`dist/cli/index.js`) as a child process: `--json` on stdout, warnings on
- * stderr, and a warning for answers that match no question. Nothing is
+ * stderr, and an error for answers that match no question. Nothing is
  * stubbed: the real registries, cosmiconfig, commander and picocolors run.
  *
  * Precondition: `npm run build` must have run at least once before this file
@@ -173,7 +173,7 @@ describe('real built CLI: answers that match no question', () => {
   });
 
   it(
-    'one warning names the unknown keys of --config and --answer; the project is the same as without them',
+    'one error names the unknown keys of --config and --answer, and nothing is written',
     async () => {
       await writeFile(join(root, 'clean.json'), JSON.stringify({ appName: 'My App' }), 'utf8');
       await writeFile(join(root, 'typo.json'), JSON.stringify({ appName: 'My App', typo: 'x' }), 'utf8');
@@ -182,20 +182,58 @@ describe('real built CLI: answers that match no question', () => {
       expect(clean.code, clean.stderr).toBe(0);
       expect(clean.stderr).toBe('');
 
-      const warned = await runBuiltCli([
-        ...['init', 'answers-fixture', 'warned', '--config', 'typo.json'],
-        ...['--answer', 'flavor=b', '--answer', 'foo=1'],
-      ]);
-      expect(warned.code, warned.stderr).toBe(0);
-      expect(warned.stderr).toBe(
-        'stackfold init: ignoring unknown answers: typo, foo. answers-fixture asks for: appName, flavor.\n'
-      );
+      const before = (await readdir(root, { recursive: true })).sort();
+      expect(before).not.toContain('rejected');
 
-      for (const project of ['clean', 'warned']) {
-        expect(await readdir(join(root, project))).toEqual(['README.md']);
-        expect(await readFile(join(root, project, 'README.md'), 'utf8')).toBe('# My App b\n');
+      for (const target of [['rejected'], ['clean', '--force']]) {
+        const rejected = await runBuiltCli([
+          ...['init', 'answers-fixture', ...target, '--config', 'typo.json'],
+          ...['--answer', 'flavor=a', '--answer', 'foo=1'],
+        ]);
+        expect(rejected).toEqual({
+          code: 1,
+          stdout: '',
+          stderr: 'stackfold init: unknown answers: typo, foo. answers-fixture asks for: appName, flavor.\n',
+        });
       }
+
+      expect((await readdir(root, { recursive: true })).sort()).toEqual(before);
+      expect(await readdir(join(root, 'clean'))).toEqual(['README.md']);
+      expect(await readFile(join(root, 'clean', 'README.md'), 'utf8')).toBe('# My App b\n');
     },
     90_000
+  );
+});
+
+describe('real built CLI: init without a terminal and without answers', () => {
+  it(
+    'generates a plugin that asks no questions, and still refuses one that asks some',
+    async () => {
+      const steps = [{ action: 'writeFile', params: { path: 'README.md', content: 'ok\n' } }];
+      const questions = [{ id: 'appName', message: 'App name?', type: 'input', default: 'app' }];
+      for (const definition of [
+        { id: 'silent', description: 'Asks nothing.', questions: [], steps },
+        { id: 'asking', description: 'Asks something.', questions, steps },
+      ]) {
+        await writeFile(join(root, `${definition.id}.json`), JSON.stringify(definition), 'utf8');
+      }
+      await registerInProject({
+        silent: { source: './silent.json', kind: 'scaffold-json' },
+        asking: { source: './asking.json', kind: 'scaffold-json' },
+      });
+
+      expect(await runBuiltCli(['init', 'silent', 'out'])).toEqual({
+        code: 0,
+        stdout: `Scaffolded silent project in ${join(root, 'out')} (1 files).\n`,
+        stderr: '',
+      });
+      expect(await readFile(join(root, 'out', 'README.md'), 'utf8')).toBe('ok\n');
+
+      const refused = await runBuiltCli(['init', 'asking', 'refused']);
+      expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 1, stdout: '' });
+      expect(refused.stderr).toContain('no interactive terminal is available to ask the questions');
+      expect(await readdir(root)).not.toContain('refused');
+    },
+    60_000
   );
 });

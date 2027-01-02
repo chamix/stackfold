@@ -77,8 +77,8 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Command } from 'commander';
 import type { ScaffoldDefinition } from '../../core/authoring.js';
-import { InvalidScaffoldDefinitionError, synthWithModule } from '../../authoring/synth.js';
-import { formatPlaceholderWarning } from '../placeholderWarnings.js';
+import { InvalidScaffoldDefinitionError, PlaceholderProblemsError, synthWithModule } from '../../authoring/synth.js';
+import { formatPlaceholderProblem } from '../placeholderProblems.js';
 
 export interface ScaffoldSynthCommandDependencies {
   stdout: (line: string) => void;
@@ -158,9 +158,12 @@ async function synthWithinFallback(
       );
       stdout('stackfold scaffold synth: scaffold.json is the verified artifact WITHOUT validate — register scaffold.js instead.');
     }
-    for (const problem of result.placeholderProblems) stderr(formatPlaceholderWarning('scaffold synth', problem));
     return 0;
   } catch (err) {
+    if (err instanceof PlaceholderProblemsError) {
+      for (const problem of err.problems) stderr(formatPlaceholderProblem('scaffold synth', problem));
+      return 1;
+    }
     const message = toMessage(err);
     const wrongShape = err instanceof InvalidScaffoldDefinitionError;
     stderr(`stackfold scaffold synth: ${wrongShape ? explainFailure(scaffoldTsPath, message) : message}`);

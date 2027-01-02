@@ -43,10 +43,32 @@ stackfold init electron-stackfold ./my-app
 
 ## Upgrading to 3.0.0
 
+- **An answer that matches no question is an error.** `init` exits with 1 and
+  generates nothing. Earlier versions generated the project without that answer,
+  with a warning since 2.10.0 and no message before. This affects scripts that
+  pass `--answer` or `--config`, including a config file shared by several
+  stacks. Remove or rename the answers that the error lists; it also lists the
+  valid names.
 - **`electron-ts` is removed.** Use `electron-stackfold` instead: it asks the
   same questions and generates the same project. Projects you already generated
   aren't affected. To keep using the old plugin, run
   `npx stackfold@2 init electron-ts <directory>`.
+- **An unknown placeholder, or a template that doesn't compile, is an error in
+  `stackfold scaffold synth` and `stackfold plugin register`.** It was a warning
+  in 2.11.0, with no message before. This affects plugin authors; plugins that
+  are already registered keep working as before. Correct the name, or [escape the
+  braces](#placeholders-and-literal-braces) if you meant a literal `{{`.
+- **`runCommand` with an array as its second argument is an error.** Earlier
+  versions ran the command without its arguments, with a warning in 2.11.0 and no
+  message before. This affects authors of plugins that use the 3.0.0
+  `stackfold/authoring`: `synth` fails, and a registered `scaffold.js` doesn't
+  load until you fix it. A plugin folder with its own `stackfold` 2.x keeps the
+  old behavior, and other plugins aren't affected. Pass the arguments in `args`:
+
+  ```ts
+  runCommand('npm', ['run', 'build']);           // wrong
+  runCommand('npm', { args: ['run', 'build'] }); // right
+  ```
 
 ## Why
 
@@ -203,13 +225,14 @@ stackfold init electron-stackfold ./out --answer appName="CI Smoke Test" --answe
 - `--answer key=value` sets one answer directly; repeatable.
   `"true"`/`"false"` become booleans, everything else stays a string.
 - `--answer` wins over `--config` on a shared key. Giving neither flag
-  keeps the normal interactive prompts.
+  keeps the normal interactive prompts. A plugin that asks no questions needs
+  no answers, even without a terminal.
 - Answer names are question ids. To find them, run
   [`stackfold info <stack>`](#stackfold-list--stackfold-info-stack), with
   `--json` for programs.
-- An answer whose name matches no question is ignored, with one warning on
-  stderr that lists the unknown and the valid names. The exit code does not
-  change. A future major version will turn this into an error.
+- An answer whose name matches no question is an error: `init` prints one line on
+  stderr that lists the unknown and the valid names, generates nothing, and exits
+  with 1.
 
 ### `stackfold list` / `stackfold info <stack>`
 
@@ -282,17 +305,17 @@ The `package.json` nearest to `scaffold.ts` must declare `"type": "module"`.
 versions writes `"type": "commonjs"`. If `synth` fails for this reason, the
 error names the `package.json` to fix.
 
-`synth` also warns about [unknown
-placeholders](#placeholders-and-literal-braces) in your templates.
+`synth` fails and writes no file if a template has an [unknown
+placeholder](#placeholders-and-literal-braces) or doesn't compile.
 
-`scaffold.json` is always written. `JSON.stringify` can't represent a
-function, so when a question declares a `validate` closure, `synth` also
-emits a sibling `scaffold.js` — an ESM module whose default export is the
-*same* definition, with its `validate` closure(s) intact — and marks
-`scaffold.json` with a top-level `$synth` key naming exactly which
-closures it lost (`$synth.droppedClosures`) and which module to register
-instead (`$synth.module`). Both artifacts are verified against each other
-(same shape, same closures present, a real `compileScaffold()`/
+When `synth` succeeds, it always writes `scaffold.json`. `JSON.stringify`
+can't represent a function, so when a question declares a `validate`
+closure, `synth` also emits a sibling `scaffold.js` — an ESM module whose
+default export is the *same* definition, with its `validate` closure(s)
+intact — and marks `scaffold.json` with a top-level `$synth` key naming
+exactly which closures it lost (`$synth.droppedClosures`) and which module
+to register instead (`$synth.module`). Both artifacts are verified against
+each other (same shape, same closures present, a real `compileScaffold()`/
 `buildBlueprint()` smoke test) before either is written — any mismatch
 and `synth` writes neither file. When there are no closures at all,
 `scaffold.json` is the only artifact and carries no `$synth` key.
@@ -423,10 +446,11 @@ stackfold plugin list                                    # see what's registered
 stackfold plugin unregister <id>                         # remove a registration
 ```
 
-Registration validates the source before writing anything (shape-check
-plus a real smoke test — `questions()`/`buildBlueprint()` invoked with
-synthesized answers) and records the plugin's *real* id, never a
-user-chosen label. A `.ts`/`.tsx` source is rejected outright — run
+Registration validates the source before writing anything (shape-check,
+a real smoke test — `questions()`/`buildBlueprint()` invoked with
+synthesized answers — and a check for [unknown
+placeholders](#placeholders-and-literal-braces)) and records the plugin's
+*real* id, never a user-chosen label. A `.ts`/`.tsx` source is rejected outright — run
 `stackfold scaffold synth <dir>` first.
 
 Config lives at two levels, both resolved via cosmiconfig:
@@ -590,7 +614,7 @@ see [The `scaffold.js` contract](#the-scaffoldjs-contract).
 | `defineScaffold` | function | Builds a `ScaffoldDefinition` from `{ id, description, help?, questions, steps, hooks?, mainFile? }`. |
 | `file` | function | Builds a `writeFile` step — see the options table below. |
 | `mkdir` | function | Builds a `mkdir` step: `mkdir(path, { when? })`. |
-| `runCommand` | function | Builds a `runCommand` step: `runCommand('npm', { args: ['run', 'build'] })`, with an optional `when`. An array as the second argument is ignored with a warning, and will be an error in 3.0.0. |
+| `runCommand` | function | Builds a `runCommand` step: `runCommand('npm', { args: ['run', 'build'] })`, with an optional `when`. An array as the second argument throws an error. |
 | `npmInstall` | function | Builds an `npmInstall` step (no params). |
 | `gitInit` | function | Builds a `gitInit` step (no params). |
 | `step` | function | Escape hatch for any other registered action: `step(action, params, { when? })`. |
@@ -755,8 +779,8 @@ export default defineScaffold({
 Rules to follow when you mount them:
 
 - **Pass the hooks of `licenseFragment`.** Its year is derived in a
-  `preInit` hook; without it, the `LICENSE` has no year, and `synth` [warns
-  about it](#placeholders-and-literal-braces). If your plugin has no hooks of
+  `preInit` hook; without it, the `LICENSE` would have no year, so `synth`
+  [fails](#placeholders-and-literal-braces). If your plugin has no hooks of
   its own, `hooks: license.hooks` is enough.
 - **Wire the author question.** `inputs: { author: '<your question id>' }`
   reuses your plugin's question, so the author isn't asked twice. Without
@@ -1152,15 +1176,18 @@ A placeholder is known if it is a question id or the `to` of a `deriveAnswer`
 in `preInit`. A value derived in `postWrite` or `postInit` doesn't count,
 because the files are already rendered by then.
 
-An unknown placeholder renders as empty text. `stackfold scaffold synth` and
-`stackfold plugin register` warn about it on stderr, without changing the exit
-code or the files. This will be an error in 3.0.0.
+An unknown placeholder renders as empty text, so it is an error in `stackfold
+scaffold synth` and `stackfold plugin register`. They print one line on stderr
+for each generated file that has one and exit with 1. `synth` writes no file, and
+`register` doesn't change the config. `init`, `info`, and `list` don't check
+placeholders, so a plugin that is already registered keeps generating projects,
+with empty text in that place.
 
-- The warning shows only the first segment of the name: `{{matrix.node}}` is
+- The error shows only the first segment of the name: `{{matrix.node}}` is
   reported as `{{matrix}}`.
 - Names inside the body of `#each`, `#with`, or a section on an answer
   (`{{#name}}...{{/name}}`) aren't checked. The name that opens the block is.
-- A template that doesn't compile gets a warning too when its step is skipped
+- A template that doesn't compile is an error too, even when its step is skipped
   by its `when` during the check, because `init` would fail for the answers
   that enable it.
 
