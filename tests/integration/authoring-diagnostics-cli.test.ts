@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -60,12 +60,29 @@ async function writePlugin(source: string, packageJson: string | undefined = TYP
   if (packageJson !== undefined) await writeFile(join(pluginDir, 'package.json'), packageJson, 'utf8');
 }
 
-function placeholderWarning(command: string): string {
+function placeholderError(command: string, path = 'ci.yml', name = 'matrix'): string {
   return (
-    `stackfold ${command}: warning: "ci.yml" uses {{matrix}}, which is not a question id or a value derived in preInit, ` +
-    'so it renders as empty text. To write a literal "{{", put a backslash before it: "\\{{". ' +
-    'This will be an error in 3.0.0.\n'
+    `stackfold ${command}: "${path}" uses {{${name}}}, which is not a question id or a value derived in preInit, ` +
+    'so it would render as empty text. To write a literal "{{", put a backslash before it: "\\{{".\n'
   );
+}
+
+/** Every file under `dirs` with its content and modification time, to compare the disk before and after a command. */
+async function snapshot(...dirs: string[]): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  for (const dir of dirs) {
+    for (const name of await readdir(dir, { recursive: true })) {
+      const path = join(dir, name);
+      const info = await stat(path);
+      files[path] = info.isDirectory() ? '(directory)' : `${info.mtimeMs} ${await readFile(path, 'utf8')}`;
+    }
+  }
+  return files;
+}
+
+/** Registers plugins without `plugin register`, as an earlier version may have left them. */
+async function writeProjectConfig(plugins: Record<string, { source: string; kind: string }>): Promise<void> {
+  await writeFile(join(root, '.stackfold-pluginsrc.json'), JSON.stringify({ plugins }), 'utf8');
 }
 
 beforeEach(async () => {
@@ -82,26 +99,113 @@ afterEach(async () => {
 });
 
 describe('real built CLI: placeholders nothing provides', () => {
+  const TYPO = 'node: ${{ matrix.node }} {{appName}}\n';
+  const SECOND_FILE = "file('two.txt', '{{other}}')";
+  const VALIDATE = ', validate: () => true';
+
+  /** A `scaffold.json` whose two files have an unknown placeholder each. `synth` no longer writes one like it. */
+  async function writeTypoJson(): Promise<void> {
+    const definition = {
+      id: 'diagnostics-fixture',
+      description: 'A fixture plugin.',
+      questions: [{ id: 'appName', message: 'App name?', type: 'input', default: 'app' }],
+      steps: [
+        { action: 'writeFile', params: { path: 'ci.yml', content: TYPO } },
+        { action: 'writeFile', params: { path: 'two.txt', content: '{{other}}' } },
+      ],
+    };
+    await writeFile(join(root, 'scaffold.json'), JSON.stringify(definition), 'utf8');
+  }
+
+  const synthFailure = {
+    code: 1,
+    stdout: '',
+    stderr: placeholderError('scaffold synth') + placeholderError('scaffold synth', 'two.txt', 'other'),
+  };
+  const registerFailure = {
+    code: 1,
+    stdout: '',
+    stderr: placeholderError('plugin register') + placeholderError('plugin register', 'two.txt', 'other'),
+  };
+
+  it.each([
+    { label: 'no closures', validate: '', flags: [] },
+    { label: 'a validate closure', validate: VALIDATE, flags: [] },
+    { label: 'a validate closure and --no-emit-js', validate: VALIDATE, flags: ['--no-emit-js'] },
+  ])(
+    'synth fails with one line per file and writes nothing, with $label',
+    async ({ validate, flags }) => {
+      await writePlugin(scaffoldSource(TYPO, { steps: SECOND_FILE, validate }));
+      const before = await snapshot(root, fakeHome);
+
+      expect(await runBuiltCli(['scaffold', 'synth', 'my-plugin', ...flags])).toEqual(synthFailure);
+
+      expect(await snapshot(root, fakeHome)).toEqual(before);
+    },
+    TEST_TIMEOUT
+  );
+
   it(
-    'synth and register warn on stderr, and only they do; stdout, exit code and files do not change',
+    'synth leaves the files of an earlier run as they were',
+    async () => {
+      await writePlugin(scaffoldSource('ok', { validate: VALIDATE }));
+      const earlier = await runBuiltCli(['scaffold', 'synth', 'my-plugin']);
+      expect(earlier.code, earlier.stderr).toBe(0);
+
+      for (const [validate, ...flags] of [[''], [VALIDATE], [VALIDATE, '--no-emit-js']] as const) {
+        await writePlugin(scaffoldSource(TYPO, { steps: SECOND_FILE, validate }));
+        const before = await snapshot(root);
+        expect(Object.keys(before)).toEqual(
+          expect.arrayContaining([join(pluginDir, 'scaffold.json'), join(pluginDir, 'scaffold.js')])
+        );
+
+        expect(await runBuiltCli(['scaffold', 'synth', 'my-plugin', ...flags])).toEqual(synthFailure);
+
+        expect(await snapshot(root)).toEqual(before);
+      }
+
+      // A scaffold.js that synth did not write is not mentioned either.
+      await writeFile(join(pluginDir, 'scaffold.js'), '// written by hand\n', 'utf8');
+      await writePlugin(scaffoldSource(TYPO, { steps: SECOND_FILE }));
+      const before = await snapshot(root);
+      expect(await runBuiltCli(['scaffold', 'synth', 'my-plugin'])).toEqual(synthFailure);
+      expect(await snapshot(root)).toEqual(before);
+    },
+    TEST_TIMEOUT
+  );
+
+  it.each([
+    { level: 'project', flags: ['--project'] },
+    { level: 'global', flags: [] },
+  ])(
+    'register fails with one line per file and leaves the $level config alone',
+    async ({ level, flags }) => {
+      await writeFile(join(root, 'package.json'), TYPE_MODULE, 'utf8');
+      await writeTypoJson();
+      const register = ['plugin', 'register', './scaffold.json', ...flags];
+
+      const withoutConfig = await snapshot(root, fakeHome);
+      expect(await runBuiltCli(register)).toEqual(registerFailure);
+      expect(await snapshot(root, fakeHome)).toEqual(withoutConfig);
+
+      const config = level === 'project' ? join(root, '.stackfold-pluginsrc.json') : join(fakeHome, '.stackfoldrc.json');
+      // The second one cannot even be read, which would be reported if register looked at it.
+      for (const content of ['{ "plugins": { } }', '{oops']) {
+        await writeFile(config, content, 'utf8');
+        const withConfig = await snapshot(root, fakeHome);
+        expect(await runBuiltCli(register)).toEqual(registerFailure);
+        expect(await snapshot(root, fakeHome)).toEqual(withConfig);
+      }
+    },
+    TEST_TIMEOUT
+  );
+
+  it(
+    'a plugin that is already registered keeps working, without a message',
     async () => {
       await writeFile(join(root, 'package.json'), TYPE_MODULE, 'utf8');
-      await writePlugin(scaffoldSource('node: ${{ matrix.node }} {{appName}}\n'));
-      const jsonPath = join(pluginDir, 'scaffold.json');
-
-      const synth = await runBuiltCli(['scaffold', 'synth', 'my-plugin']);
-      expect(synth).toEqual({
-        code: 0,
-        stdout: `stackfold scaffold synth: wrote ${jsonPath}\n`,
-        stderr: placeholderWarning('scaffold synth'),
-      });
-
-      const register = await runBuiltCli(['plugin', 'register', './my-plugin/scaffold.json', '--project']);
-      expect(register).toEqual({
-        code: 0,
-        stdout: `stackfold plugin register: registered "diagnostics-fixture" (scaffold-json) in ${join(root, '.stackfold-pluginsrc.json')}\n`,
-        stderr: placeholderWarning('plugin register'),
-      });
+      await writeTypoJson();
+      await writeProjectConfig({ 'diagnostics-fixture': { source: './scaffold.json', kind: 'scaffold-json' } });
 
       for (const args of [
         ['list', '--json'],
@@ -119,7 +223,7 @@ describe('real built CLI: placeholders nothing provides', () => {
   );
 
   it(
-    'an escaped "{{" gives no warning and reaches the generated file',
+    'an escaped "{{" gives no error and reaches the generated file',
     async () => {
       await writeFile(join(root, 'package.json'), TYPE_MODULE, 'utf8');
       await writePlugin(scaffoldSource('node: $\\{{ x }} {{appName}}\n'));
@@ -140,28 +244,45 @@ describe('real built CLI: placeholders nothing provides', () => {
 });
 
 describe('real built CLI: a plugin whose template throws when it is read', () => {
-  it(
-    'register still succeeds and warns about its other files',
-    async () => {
-      await writeFile(join(root, 'package.json'), TYPE_MODULE, 'utf8');
-      await writeFile(
-        join(root, 'p.js'),
-        `export default { id: 'p', description: 'd', questions: [], steps: [
+  async function registerWithSecondFile(content: string): Promise<RunResult> {
+    await writeFile(join(root, 'package.json'), TYPE_MODULE, 'utf8');
+    await writeFile(
+      join(root, 'p.js'),
+      `export default { id: 'p', description: 'd', questions: [], steps: [
   { action: 'writeFile', when: false, params: { path: 'o', get content() { throw new Error('lazy'); } } },
-  { action: 'writeFile', params: { path: 'ci.yml', content: '{{matrix}}' } },
+  { action: 'writeFile', params: { path: 'ci.yml', content: '${content}' } },
 ] };\n`,
-        'utf8'
-      );
+      'utf8'
+    );
+    return runBuiltCli(['plugin', 'register', './p.js', '--project']);
+  }
+
+  it(
+    'register succeeds when its other files have no problem',
+    async () => {
       const configPath = join(root, '.stackfold-pluginsrc.json');
 
-      expect(await runBuiltCli(['plugin', 'register', './p.js', '--project'])).toEqual({
+      expect(await registerWithSecondFile('ok')).toEqual({
         code: 0,
         stdout: `stackfold plugin register: registered "p" (scaffold-module) in ${configPath}\n`,
-        stderr: placeholderWarning('plugin register'),
+        stderr: '',
       });
       expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual({
         plugins: { p: { source: './p.js', kind: 'scaffold-module' } },
       });
+    },
+    TEST_TIMEOUT
+  );
+
+  it(
+    'register still finds the problem of another file',
+    async () => {
+      expect(await registerWithSecondFile('{{matrix}}')).toEqual({
+        code: 1,
+        stdout: '',
+        stderr: placeholderError('plugin register'),
+      });
+      expect((await readdir(root)).sort()).toEqual(['my-plugin', 'p.js', 'package.json']);
     },
     TEST_TIMEOUT
   );
@@ -318,48 +439,83 @@ describe('real built CLI: scaffold synth without "type": "module"', () => {
 });
 
 describe('real built CLI: runCommand() with the arguments passed as an array', () => {
-  const WARNING =
-    'stackfold: runCommand("npm", [...]) ignores its arguments. ' +
-    'Pass them as runCommand("npm", { args: [...] }). This will be an error in 3.0.0.\n';
+  const MESSAGE = 'runCommand("npm", [...]) ignores its arguments. Pass them as runCommand("npm", { args: [...] }).';
   const steps = "runCommand('npm', ['run', 'build']), runCommand('npm', ['test'])";
 
   it(
-    'synth warns once and writes the same step as before',
+    'synth reports it as a load error and writes nothing, also over the files of an earlier run',
     async () => {
+      const failure = {
+        code: 1,
+        stdout: '',
+        stderr: `stackfold scaffold synth: failed to load "${join(pluginDir, 'scaffold.ts')}": ${MESSAGE}\n`,
+      };
+      const validate = ', validate: () => true';
+
       await writePlugin(scaffoldSource('ok', { steps }));
+      const fresh = await snapshot(root);
+      expect(await runBuiltCli(['scaffold', 'synth', 'my-plugin'])).toEqual(failure);
+      expect(await snapshot(root)).toEqual(fresh);
 
-      const result = await runBuiltCli(['scaffold', 'synth', 'my-plugin']);
-
-      expect(result.code).toBe(0);
-      expect(result.stderr).toBe(WARNING);
-      expect(result.stdout).toBe(`stackfold scaffold synth: wrote ${join(pluginDir, 'scaffold.json')}\n`);
-      const written = JSON.parse(await readFile(join(pluginDir, 'scaffold.json'), 'utf8')) as { steps: unknown[] };
-      expect(written.steps.slice(1)).toEqual(Array(2).fill({ action: 'runCommand', params: { command: 'npm' } }));
+      await writePlugin(scaffoldSource('ok', { validate }));
+      const earlier = await runBuiltCli(['scaffold', 'synth', 'my-plugin']);
+      expect(earlier.code, earlier.stderr).toBe(0);
+      await writePlugin(scaffoldSource('ok', { steps, validate }));
+      const before = await snapshot(root);
+      expect(Object.keys(before)).toEqual(
+        expect.arrayContaining([join(pluginDir, 'scaffold.json'), join(pluginDir, 'scaffold.js')])
+      );
+      expect(await runBuiltCli(['scaffold', 'synth', 'my-plugin'])).toEqual(failure);
+      expect(await snapshot(root)).toEqual(before);
     },
     TEST_TIMEOUT
   );
 
   it(
-    'a registered scaffold.js still loads, and list --json keeps a single JSON document on stdout',
+    'a registered scaffold.js that does it stops loading, and every other plugin keeps working',
     async () => {
       await writeFile(join(root, 'package.json'), TYPE_MODULE, 'utf8');
-      await writePlugin(scaffoldSource('ok', { steps, validate: ', validate: () => true' }));
+      await writeFile(join(root, 'array.js'), scaffoldSource('ok', { steps }), 'utf8');
+      await writeFile(join(root, 'healthy.js'), scaffoldSource('{{appName}}').replace('diagnostics-fixture', 'healthy'), 'utf8');
+      await writeProjectConfig({
+        'diagnostics-fixture': { source: './array.js', kind: 'scaffold-module' },
+        healthy: { source: './healthy.js', kind: 'scaffold-module' },
+      });
+      const line = `stackfold: external plugin "diagnostics-fixture" (./array.js) is registered but failed to load: ${MESSAGE}\n`;
+      const before = await snapshot(root, fakeHome);
 
-      const synth = await runBuiltCli(['scaffold', 'synth', 'my-plugin']);
-      expect(synth.code, synth.stderr).toBe(0);
-      // synth imports the plugin twice here, scaffold.ts and then the emitted scaffold.js,
-      // and each import may get its own copy of the authoring module.
-      expect([WARNING, WARNING + WARNING]).toContain(synth.stderr);
-      expect(synth.stdout).not.toContain('ignores its arguments');
+      for (const args of [
+        ['info', 'diagnostics-fixture'],
+        ['info', 'diagnostics-fixture', '--json'],
+        ['init', 'diagnostics-fixture', 'out', '--answer', 'appName=demo'],
+      ]) {
+        expect(await runBuiltCli(args), args.join(' ')).toEqual({ code: 1, stdout: '', stderr: line });
+      }
+      expect(await runBuiltCli(['plugin', 'register', './array.js', '--project'])).toEqual({
+        code: 1,
+        stdout: '',
+        stderr: `stackfold plugin register: ${MESSAGE}\n`,
+      });
 
-      const register = await runBuiltCli(['plugin', 'register', './my-plugin/scaffold.js', '--project']);
-      expect(register.code, register.stderr).toBe(0);
+      const pluginList = await runBuiltCli(['plugin', 'list']);
+      expect(pluginList.code, pluginList.stderr).toBe(0);
+      expect(pluginList.stdout).toContain(`diagnostics-fixture [scaffold-module] ./array.js — ✗ ${MESSAGE}\n`);
+      expect(pluginList.stdout).toContain('healthy [scaffold-module] ./healthy.js — ✓ resolves\n');
+
+      const text = await runBuiltCli(['list']);
+      expect({ code: text.code, stderr: text.stderr }).toEqual({ code: 0, stderr: line });
+      expect(text.stdout).toContain('healthy');
 
       const list = await runBuiltCli(['list', '--json']);
-      expect(list.code).toBe(0);
-      expect(list.stderr).toBe(WARNING);
-      const { stacks } = JSON.parse(list.stdout) as { stacks: { id: string }[] };
-      expect(stacks.map((stack) => stack.id)).toContain('diagnostics-fixture');
+      expect({ code: list.code, stderr: list.stderr }).toEqual({ code: 0, stderr: line });
+      const ids = (JSON.parse(list.stdout) as { stacks: { id: string }[] }).stacks.map((stack) => stack.id);
+      expect(ids).toEqual(expect.arrayContaining(['node-cli-stackfold', 'healthy']));
+      expect(ids).not.toContain('diagnostics-fixture');
+      expect(await snapshot(root, fakeHome)).toEqual(before);
+
+      const init = await runBuiltCli(['init', 'healthy', 'out', '--answer', 'appName=demo']);
+      expect({ code: init.code, stderr: init.stderr }).toEqual({ code: 0, stderr: '' });
+      expect(await readFile(join(root, 'out', 'ci.yml'), 'utf8')).toBe('demo');
     },
     TEST_TIMEOUT
   );

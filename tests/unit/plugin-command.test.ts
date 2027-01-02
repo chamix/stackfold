@@ -405,18 +405,28 @@ describe('runPluginRegister — stored source normalisation (C3)', () => {
   });
 });
 
-describe('runPluginRegister: placeholder warnings', () => {
+describe('runPluginRegister: placeholders nothing provides', () => {
   const source = resolvePath(CWD, 'plugin.json');
 
   function register(steps: ScaffoldDefinition['steps']) {
-    const { store, writable } = fakeConfigStore();
+    const { store } = fakeConfigStore({
+      global: { filepath: resolvePath(CWD, '.stackfoldrc.json'), entries: { 'typo-plugin': { source, kind: 'scaffold-json' } } },
+    });
+    /** Every method of the config store that was called. */
+    const storeCalls: PropertyKey[] = [];
+    const configStore = new Proxy(store, {
+      get(target, method, receiver) {
+        storeCalls.push(method);
+        return Reflect.get(target, method, receiver);
+      },
+    });
     const definition = { ...validDefinition('typo-plugin'), steps };
     const { deps, stdout, stderr } = baseDeps({
-      configStore: store,
+      configStore,
       importSource: fakeImporter({ [source]: definition }),
       fileExists: () => true,
     });
-    return { deps, stdout, stderr, writable };
+    return { deps, stdout, stderr, storeCalls };
   }
 
   const write = (path: string, content: string, when?: unknown): ScaffoldDefinition['steps'][number] => ({
@@ -425,34 +435,31 @@ describe('runPluginRegister: placeholder warnings', () => {
     ...(when !== undefined ? { when } : {}),
   });
 
-  it('warns once per file after registering, with exit code 0', async () => {
-    const { deps, stdout, stderr, writable } = register([
+  it('fails with one line per file, without touching the config', async () => {
+    const { deps, stdout, stderr, storeCalls } = register([
       write('ci.yml', '{{matrix.node}}'),
       write('two.txt', '{{x}} {{y}} {{z}}'),
       write('broken.txt', '{{#if x}}', false),
     ]);
 
-    expect(await runPluginRegister('./plugin.json', {}, deps)).toBe(0);
+    expect(await runPluginRegister('./plugin.json', {}, deps)).toBe(1);
 
-    expect(Object.keys(writable.global?.entries ?? {})).toEqual(['typo-plugin']);
-    expect(stdout).toHaveLength(1);
+    expect(storeCalls).toEqual([]);
+    expect(stdout).toEqual([]);
     expect(stderr).toEqual([
-      'stackfold plugin register: warning: "ci.yml" uses {{matrix}}, which is not a question id or a value derived in ' +
-        'preInit, so it renders as empty text. To write a literal "{{", put a backslash before it: "\\{{". ' +
-        'This will be an error in 3.0.0.',
-      'stackfold plugin register: warning: "two.txt" uses {{x}}, {{y}}, {{z}}, which are not question ids or values ' +
-        'derived in preInit, so they render as empty text. To write a literal "{{", put a backslash before it: "\\{{". ' +
-        'This will be an error in 3.0.0.',
-      'stackfold plugin register: warning: the template of "broken.txt" does not compile (Parse error on line 1), so ' +
-        'generating that file fails. To write a literal "{{", put a backslash before it: "\\{{". ' +
-        'This will be an error in 3.0.0.',
+      'stackfold plugin register: "ci.yml" uses {{matrix}}, which is not a question id or a value derived in ' +
+        'preInit, so it would render as empty text. To write a literal "{{", put a backslash before it: "\\{{".',
+      'stackfold plugin register: "two.txt" uses {{x}}, {{y}}, {{z}}, which are not question ids or values ' +
+        'derived in preInit, so they would render as empty text. To write a literal "{{", put a backslash before it: "\\{{".',
+      'stackfold plugin register: the template of "broken.txt" does not compile (Parse error on line 1), so ' +
+        'generating that file fails. To write a literal "{{", put a backslash before it: "\\{{".',
     ]);
   });
 
   it('keeps the line free of control characters', async () => {
     const { deps, stderr } = register([write('a\n\u001b[31m\u009b.txt', '{{[k\u001b\u202e\n]}}')]);
 
-    expect(await runPluginRegister('./plugin.json', {}, deps)).toBe(0);
+    expect(await runPluginRegister('./plugin.json', {}, deps)).toBe(1);
 
     expect(stderr).toHaveLength(1);
     expect(stderr[0]).not.toMatch(/\p{C}/u);
@@ -460,16 +467,21 @@ describe('runPluginRegister: placeholder warnings', () => {
     expect(stderr[0]).toContain('"a\\n\\u001b[31m\\u009b.txt" uses {{"[k\\u001b\\u202e\\n]"}}');
   });
 
-  it('a failed registration prints only its error, and plugin list prints no warning', async () => {
-    const failing = register([write('ci.yml', '{{matrix}}'), { action: 'thisActionDoesNotExist', params: {} }]);
-    expect(await runPluginRegister('./plugin.json', {}, failing.deps)).toBe(1);
-    expect(failing.stderr).toHaveLength(1);
-    expect(failing.stderr[0]).toContain('thisActionDoesNotExist');
+  it('a plugin that does not load prints only that error', async () => {
+    const { deps, stderr } = register([write('ci.yml', '{{matrix}}'), { action: 'thisActionDoesNotExist', params: {} }]);
 
-    const listed = register([write('ci.yml', '{{matrix}}')]);
-    await runPluginRegister('./plugin.json', {}, listed.deps);
-    listed.stderr.length = 0;
-    expect(await runPluginList(listed.deps)).toBe(0);
-    expect(listed.stderr).toEqual([]);
+    expect(await runPluginRegister('./plugin.json', {}, deps)).toBe(1);
+
+    expect(stderr).toHaveLength(1);
+    expect(stderr[0]).toContain('thisActionDoesNotExist');
+  });
+
+  it('plugin list says nothing about one that is already registered', async () => {
+    const { deps, stdout, stderr } = register([write('ci.yml', '{{matrix}}')]);
+
+    expect(await runPluginList(deps)).toBe(0);
+
+    expect(stdout.join('\n')).toMatch(/typo-plugin .*✓ resolves/);
+    expect(stderr).toEqual([]);
   });
 });

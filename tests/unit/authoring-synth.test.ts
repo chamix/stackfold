@@ -3,8 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ScaffoldDefinition } from '../../src/core/authoring.js';
-import { scaffoldDefinitionSchema, synth, synthWithModule } from '../../src/authoring/synth.js';
+import { PlaceholderProblemsError, scaffoldDefinitionSchema, synth, synthWithModule } from '../../src/authoring/synth.js';
 import { GENERATED_MODULE_BANNER, type ScaffoldModuleEmitter } from '../../src/authoring/emitModule.js';
+import electronStackfold from '../../src/plugins/electron-stackfold/scaffold.js';
+import nodeCliStackfold from '../../src/plugins/node-cli-stackfold/scaffold.js';
+import nodeHttpApiStackfold from '../../src/plugins/node-http-api-stackfold/scaffold.js';
+import pluginBuilder from '../../src/plugins/plugin-builder/scaffold.js';
+import pluginScaffold from '../../src/plugins/plugin-scaffold/scaffold.js';
+import webAppStackfold from '../../src/plugins/web-app-stackfold/scaffold.js';
 
 let root: string;
 
@@ -488,42 +494,106 @@ export default {
   });
 });
 
-describe('placeholderProblems', () => {
-  const withTypo: ScaffoldDefinition = {
-    ...VALID_DEFINITION,
-    steps: [{ action: 'writeFile', params: { path: 'ci.yml', content: '{{appName}} ${{ matrix.node }}' } }],
-  };
+describe('placeholders nothing provides', () => {
+  const withSteps = (...steps: ScaffoldDefinition['steps']): ScaffoldDefinition => ({ ...VALID_DEFINITION, steps });
+  const withTypo = withSteps(
+    { action: 'writeFile', params: { path: 'ci.yml', content: '{{appName}} ${{ matrix.node }}' } },
+    { action: 'writeFile', params: { path: 'broken.txt', content: '{{#if x}}' }, when: false }
+  );
   const withClosure = (definition: ScaffoldDefinition): ScaffoldDefinition => ({
     ...definition,
     questions: definition.questions.map((question) => ({ ...question, validate: () => true as const })),
   });
-  const expected = [{ path: 'ci.yml', names: ['matrix'] }];
+  const problems = [
+    { path: 'ci.yml', names: ['matrix'] },
+    { path: 'broken.txt', reason: 'Parse error on line 1:' },
+  ];
 
-  it('synth() returns them, and still writes the file', async () => {
-    const result = synth(withTypo, { outDir: root });
-    expect(result.placeholderProblems).toEqual(expected);
-    await expect(stat(result.outputPath)).resolves.toBeTruthy();
-    expect(synth(VALID_DEFINITION, { outDir: root }).placeholderProblems).toEqual([]);
+  /** What `run` threw. */
+  async function failureOf(run: () => unknown): Promise<unknown> {
+    try {
+      await run();
+    } catch (err) {
+      return err;
+    }
+    throw new Error('expected a failure');
+  }
+
+  function expectProblems(err: unknown): void {
+    expect(err).toBeInstanceOf(PlaceholderProblemsError);
+    expect((err as PlaceholderProblemsError).problems).toEqual(problems);
+  }
+
+  it('synth() throws an error that carries all of them, and writes nothing', async () => {
+    const outDir = join(root, 'plugin');
+
+    expectProblems(await failureOf(() => synth(withTypo, { outDir })));
+
+    await expect(stat(outDir)).rejects.toThrow();
   });
 
-  it('synthWithModule() returns them with no closures, with dropped closures and with an emitted module', async () => {
-    const emitter: ScaffoldModuleEmitter = {
-      emit: async () =>
-        `${GENERATED_MODULE_BANNER}\nconst d = ${JSON.stringify(withTypo)};\n` +
-        'for (const q of d.questions) q.validate = () => true;\nexport default d;\n',
-    };
-    const stderr = (): void => {};
+  it.each([
+    { label: 'no closures', definition: withTypo, emitJs: true },
+    { label: 'dropped closures', definition: withClosure(withTypo), emitJs: false },
+    { label: 'a module to emit', definition: withClosure(withTypo), emitJs: true },
+  ])('synthWithModule() throws before it emits, prints or writes, with $label', async ({ definition, emitJs }) => {
+    const emitted: string[] = [];
+    const printed: string[] = [];
+    const run = (outDir: string) => () =>
+      synthWithModule(definition, {
+        outDir,
+        emitJs,
+        scaffoldTsPath: join(outDir, 'scaffold.ts'),
+        stderr: (line) => printed.push(line),
+        emitter: {
+          emit: async (path) => {
+            emitted.push(path);
+            return '';
+          },
+        },
+      });
 
-    const plain = await synthWithModule(withTypo, { outDir: root, stderr });
-    const dropped = await synthWithModule(withClosure(withTypo), { outDir: root, stderr, emitJs: false });
-    const emitted = await synthWithModule(withClosure(withTypo), {
-      outDir: root,
-      stderr,
-      emitter,
-      scaffoldTsPath: join(root, 'scaffold.ts'),
-    });
+    const fresh = join(root, 'fresh');
+    expectProblems(await failureOf(run(fresh)));
+    await expect(stat(fresh)).rejects.toThrow();
 
-    expect(emitted.modulePath).toBeDefined();
-    for (const result of [plain, dropped, emitted]) expect(result.placeholderProblems).toEqual(expected);
+    for (const firstLine of [GENERATED_MODULE_BANNER, '// written by hand']) {
+      const files = { 'scaffold.js': `${firstLine}\nexport default {};\n`, 'scaffold.json': '{"old":true}' };
+      for (const [name, content] of Object.entries(files)) await writeFile(join(root, name), content, 'utf8');
+
+      expectProblems(await failureOf(run(root)));
+
+      expect((await readdir(root)).sort()).toEqual(Object.keys(files));
+      for (const [name, content] of Object.entries(files)) expect(await readFile(join(root, name), 'utf8')).toBe(content);
+    }
+    expect({ emitted, printed }).toEqual({ emitted: [], printed: [] });
+  });
+
+  it.each([
+    { label: 'an invalid definition', broken: { ...withTypo, description: '' }, message: /invalid ScaffoldDefinition/ },
+    {
+      label: 'a failed smoke test',
+      broken: withSteps(...withTypo.steps, { action: 'nope', params: {} }),
+      message: /smoke test failed.*unknown action "nope"/,
+    },
+  ])('reports $label first and alone', async ({ broken, message }) => {
+    for (const run of [() => synth(broken, { outDir: root }), () => synthWithModule(broken, { outDir: root })]) {
+      const err = await failureOf(run);
+      expect(err).not.toBeInstanceOf(PlaceholderProblemsError);
+      expect((err as Error).message).toMatch(message);
+      expect((err as Error).message).not.toContain('matrix');
+    }
+    expect(await readdir(root)).toEqual([]);
+  });
+});
+
+describe('included plugins', () => {
+  it.each(
+    [electronStackfold, nodeCliStackfold, nodeHttpApiStackfold, pluginBuilder, pluginScaffold, webAppStackfold].map(
+      (definition) => ({ id: definition.id, definition })
+    )
+  )('$id passes synth()', async ({ id, definition }) => {
+    const { outputPath } = synth(definition, { outDir: root });
+    expect(JSON.parse(await readFile(outputPath, 'utf8'))).toMatchObject({ id });
   });
 });

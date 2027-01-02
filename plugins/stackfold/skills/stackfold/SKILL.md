@@ -34,8 +34,8 @@ Never run `init` without answers: its prompts need a person at a terminal.
 
 5. **Read the output of `init`**, even when it exits with code 0:
    - `Invalid answers`: nothing was generated. Fix each value listed below that line and run it again.
-   - `ignoring unknown answers`: those ids match no question. If the project was generated, it does not include those answers, so do not report them as applied. Find the right id with `info`, generate again into another new or empty directory, and tell the user that the first directory exists and what it is missing. Leave that directory in place.
-   - Any other error, or a second failed attempt: report it and stop. Do not present the project as ready.
+   - `unknown answers`: those ids match no question. Find the right id with `info`. If the exit code is 1, fix the ids and run it again, into another new or empty directory if the first one now has files. If it is 0, the project was generated without those answers, so do not report them as applied: generate again into another new or empty directory, and tell the user that the first directory exists and what it is missing. Leave that directory in place.
+   - Any other error, or a third failed attempt: report it and stop. Do not present the project as ready.
 
 6. **Check the project:** read its `package.json` and `README.md` if it has them. Depending on the stack, `init` may already have installed the dependencies and created a git repository with no commits. Only if the generated directory has its own `package.json`, install the dependencies if `node_modules` is missing, then run the type check, lint, `build` and `test` scripts that exist. Without one, run no npm command there: npm would act on a parent project. Installing and testing can each take more than a minute.
 

@@ -32,7 +32,7 @@ import {
 } from '../../infra/dynamicPluginRegistry.js';
 import type { ExpressionEvaluator } from '../../core/ports.js';
 import { findPlaceholderProblems } from '../../core/templateReferences.js';
-import { formatPlaceholderWarning } from '../placeholderWarnings.js';
+import { formatPlaceholderProblem } from '../placeholderProblems.js';
 
 export interface PluginCommandDependencies {
   cwd: () => string;
@@ -188,6 +188,12 @@ export async function runPluginRegister(
   }
 
   const { plugin, definition } = loaded;
+  const problems = findPlaceholderProblems(definition);
+  if (problems.length > 0) {
+    for (const problem of problems) stderr(formatPlaceholderProblem('plugin register', problem));
+    return 1;
+  }
+
   const level: PluginConfigLevel = options.project ? 'project' : 'global';
   const filepath = await store.resolveWriteFilepath(level, cwd);
   const entries = await store.readEntries(filepath);
@@ -196,7 +202,6 @@ export async function runPluginRegister(
   await store.writeEntries(filepath, updated);
 
   stdout(`stackfold plugin register: registered "${plugin.id}" (${kind}) in ${filepath}`);
-  for (const problem of findPlaceholderProblems(definition)) stderr(formatPlaceholderWarning('plugin register', problem));
   return 0;
 }
 

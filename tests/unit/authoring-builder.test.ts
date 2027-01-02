@@ -231,29 +231,25 @@ describe('runCommand() with the arguments passed as an array', () => {
 
   const misuse = (command: string): unknown => runCommand(command, ['run', 'build'] as unknown as { args: string[] });
 
-  it('warns on stderr and still returns the step without arguments', () => {
+  const message = (command: string): string =>
+    `runCommand("${command}", [...]) ignores its arguments. Pass them as runCommand("${command}", { args: [...] }).`;
+
+  it('throws an error that shows the correct form, and prints nothing', () => {
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
     const stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-    expect(misuse('npm')).toEqual({ action: 'runCommand', params: { command: 'npm' } });
+    expect(() => misuse('npm')).toThrow(new Error(message('npm')));
 
-    expect(stderr.mock.calls).toEqual([
-      [
-        'stackfold: runCommand("npm", [...]) ignores its arguments. ' +
-          'Pass them as runCommand("npm", { args: [...] }). This will be an error in 3.0.0.',
-      ],
-    ]);
+    expect(stderr).not.toHaveBeenCalled();
     expect(stdout).not.toHaveBeenCalled();
   });
 
-  it('warns once per command', () => {
-    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+  it('throws every time, also for a command that already failed', () => {
+    for (const command of ['git', 'git', 'npx']) expect(() => misuse(command)).toThrow(new Error(message(command)));
+  });
 
-    misuse('git');
-    misuse('git');
-    misuse('npx');
-
-    expect(stderr.mock.calls.map(([line]) => /runCommand\("(\w+)"/.exec(String(line))?.[1])).toEqual(['git', 'npx']);
+  it('throws for an empty array too', () => {
+    expect(() => runCommand('npm', [] as unknown as { args: string[] })).toThrow(new Error(message('npm')));
   });
 
   it('says nothing when it is called correctly', () => {

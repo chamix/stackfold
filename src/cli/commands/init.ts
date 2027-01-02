@@ -14,7 +14,7 @@ import type { PluginRegistry } from '../../core/ports.js';
 import type { Answers, AnswerValue, QuestionDefinition, StackfoldPlugin } from '../../core/types.js';
 import type { ProjectOpener } from '../../infra/open.js';
 import { StaticPrompter } from '../../infra/prompter.js';
-import { printableKey } from '../placeholderWarnings.js';
+import { printableKey } from '../placeholderProblems.js';
 import { formatPluginListEntry } from '../pluginHelp.js';
 import { removedStackMessage } from '../removedStacks.js';
 
@@ -133,17 +133,24 @@ export async function runInit(
 
   try {
     const nonInteractive = await resolveNonInteractiveAnswers(options?.config, options?.answer ?? [], deps.cwd());
-    const nonInteractiveAnswers = nonInteractive?.answers;
+    let nonInteractiveAnswers = nonInteractive?.answers;
     if (nonInteractive !== undefined) {
-      const warning = unknownAnswersWarning(plugin, nonInteractive.givenKeys);
-      if (warning !== undefined) stderr(warning);
+      const unknownAnswers = unknownAnswersError(plugin, nonInteractive.givenKeys);
+      if (unknownAnswers !== undefined) {
+        stderr(unknownAnswers);
+        return 1;
+      }
     }
     if (nonInteractiveAnswers === undefined && deps.canPrompt?.() === false) {
-      stderr(
-        'stackfold init: no interactive terminal is available to ask the questions. ' +
-          `Pass the answers with --config <file> or --answer key=value (run \`stackfold info ${plugin.id}\` to see the question ids).`
-      );
-      return 1;
+      if (plugin.questions().length > 0) {
+        stderr(
+          'stackfold init: no interactive terminal is available to ask the questions. ' +
+            `Pass the answers with --config <file> or --answer key=value (run \`stackfold info ${plugin.id}\` to see the question ids).`
+        );
+        return 1;
+      }
+      // Nothing to ask, and any answer would be an unknown one: run as if given none.
+      nonInteractiveAnswers = {};
     }
     const ports =
       nonInteractiveAnswers === undefined
@@ -205,8 +212,9 @@ const DONT_OPEN = "Don't open";
  * non-interactive criteria — no new mechanism):
  *   1. `--no-open` (`options.open === false`).
  *   2. `init` ran non-interactively (`nonInteractiveAnswers !== undefined`
- *      — `--config`/`--answer` were given, so `ports.prompter` is already
- *      a `StaticPrompter`, not a real interactive one).
+ *      — `--config`/`--answer` were given, or there was no terminal and
+ *      nothing to ask, so `ports.prompter` is already a `StaticPrompter`,
+ *      not a real interactive one).
  *   3. `!process.stdout.isTTY` (no interactive terminal to prompt into).
  *
  * A rejected/aborted prompt (Ctrl+C, `ExitPromptError`) is NOT caught
@@ -252,7 +260,7 @@ async function maybePromptToOpen(
  * orchestrator already drops undeclared keys, type-checks, and applies
  * each question's own `validate()`. This just produces `answers`, the raw,
  * possibly-partial map `StaticPrompter` will hand back verbatim, and
- * `givenKeys`, the key names the unknown-answers warning is built from.
+ * `givenKeys`, the key names the unknown-answers error is built from.
  */
 export async function resolveNonInteractiveAnswers(
   configPath: string | undefined,
@@ -299,15 +307,15 @@ export interface NonInteractiveAnswers {
   givenKeys: string[];
 }
 
-/** The one-line warning for answers that match no question, or `undefined` when every one matches. */
-function unknownAnswersWarning(plugin: StackfoldPlugin, givenKeys: string[]): string | undefined {
+/** The one-line error for answers that match no question, or `undefined` when every one matches. */
+function unknownAnswersError(plugin: StackfoldPlugin, givenKeys: string[]): string | undefined {
   const questionIds = new Set(plugin.questions().map((question) => question.id));
   const unknownKeys = [...new Set(givenKeys)].filter((key) => !questionIds.has(key));
   if (unknownKeys.length === 0) return undefined;
 
   const asksFor =
     questionIds.size === 0 ? 'asks no questions' : `asks for: ${[...questionIds].map(printableKey).join(', ')}`;
-  return `stackfold init: ignoring unknown answers: ${unknownKeys.map(printableKey).join(', ')}. ${plugin.id} ${asksFor}.`;
+  return `stackfold init: unknown answers: ${unknownKeys.map(printableKey).join(', ')}. ${plugin.id} ${asksFor}.`;
 }
 
 function coerceAnswerValue(raw: string): AnswerValue {
