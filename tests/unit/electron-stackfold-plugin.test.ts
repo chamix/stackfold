@@ -1,19 +1,11 @@
 /**
- * `electron-stackfold` input validation / HTML-escaping parity against
- * `electron-ts`. Differential precedent: `core-constraints-differential.test.ts`.
+ * `electron-stackfold` input validation, escaping and rendered content.
  *
- * Both plugins run through the exact same production pipeline
- * (`core/orchestrator.ts`'s `runPlugin()`), a stub `Prompter` that hands
- * back fixed answers (no interactive prompt), a no-op `ProcessRunner`, and
- * a small in-memory `FileWriter` (a port — a fake here is fine, same as
- * `tests/integration/builtin-validation-runtime.test.ts`'s own convention,
- * except that one uses the real `NodeFileWriter`). `electron-ts` is built
- * via its real `createElectronTsPlugin()`; `electron-stackfold` is compiled
- * from its own `scaffold.json` via `compileScaffold()` — the exact same
- * import path `src/cli/index.ts` itself uses (`with: { type: 'json' }`),
- * never the authoring `scaffold.ts` directly — so this test exercises the
- * object the real CLI registers, with real Handlebars rendering underneath
- * (`core/authoring.ts`'s `compose`/`file()` action, unmodified).
+ * The plugin runs through the production pipeline (`core/orchestrator.ts`'s
+ * `runPlugin()`) with a stub `Prompter` that hands back fixed answers, a no-op
+ * `ProcessRunner` and a small in-memory `FileWriter`. It is compiled from its
+ * own `scaffold.json`, the same object the real CLI registers, with real
+ * Handlebars rendering underneath.
  */
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -23,13 +15,13 @@ import { compileScaffold, type ScaffoldDefinition } from '../../src/core/authori
 import { JsonLogicExpressionEvaluator } from '../../src/infra/expressionEvaluator.js';
 import { runPlugin, InvalidAnswersError } from '../../src/core/orchestrator.js';
 import type { FileWriter, ProcessRunner, Prompter } from '../../src/core/ports.js';
-import type { Answers, StackfoldPlugin } from '../../src/core/types.js';
-import { createElectronTsPlugin } from '../../src/plugins/electron-ts/index.js';
+import type { Answers } from '../../src/core/types.js';
 import { synth } from '../../src/authoring/synth.js';
 import electronStackfoldDefinitionTs from '../../src/plugins/electron-stackfold/scaffold.js';
 import electronStackfoldJson from '../../src/plugins/electron-stackfold/scaffold.json' with { type: 'json' };
 
 const evaluator = new JsonLogicExpressionEvaluator();
+const electronStackfold = compileScaffold(electronStackfoldJson as ScaffoldDefinition, evaluator);
 
 /**
  * Minimal in-memory `FileWriter` — a port, so a fake here never stands in
@@ -73,13 +65,14 @@ interface RunOutcome {
 interface RunFailure {
   ok: false;
   message: string;
+  files: Map<string, string>;
 }
 
-/** Runs `plugin` through the real orchestrator against a fresh in-memory FileWriter. */
-async function run(plugin: StackfoldPlugin, answers: Answers): Promise<RunOutcome | RunFailure> {
+/** Runs the plugin through the real orchestrator against a fresh in-memory FileWriter. */
+async function run(answers: Answers): Promise<RunOutcome | RunFailure> {
   const writer = new InMemoryFileWriter();
   try {
-    await runPlugin(plugin, 'TARGET', {
+    await runPlugin(electronStackfold, 'TARGET', {
       prompter: stubPrompter(answers),
       fileWriter: writer,
       processRunner: NOOP_PROCESS_RUNNER,
@@ -87,7 +80,7 @@ async function run(plugin: StackfoldPlugin, answers: Answers): Promise<RunOutcom
     return { ok: true, files: writer.files };
   } catch (err) {
     if (err instanceof InvalidAnswersError) {
-      return { ok: false, message: err.message };
+      return { ok: false, message: err.message, files: writer.files };
     }
     throw err;
   }
@@ -103,21 +96,11 @@ function relativeTree(files: Map<string, string>): Map<string, string> {
   return out;
 }
 
-/**
- * `now` is a real wall clock for both plugins, deliberately: `electron-ts`'s
- * own `createElectronTsPlugin({ now })` accepts an injectable clock, but
- * `electron-stackfold`'s `hooks.preInit` `deriveAnswer` "current-year"
- * transform reads `Date.now()` directly (`core/authoring.ts`), with no way
- * to inject a fixed clock from the outside. Using the real clock on both
- * sides keeps the LICENSE year comparison meaningful without pinning one
- * side artificially; the only risk is a run straddling a year rollover,
- * accepted as negligible.
- */
-function makePlugins(): { electronTs: StackfoldPlugin; electronStackfold: StackfoldPlugin } {
-  return {
-    electronTs: createElectronTsPlugin({ now: () => new Date() }),
-    electronStackfold: compileScaffold(electronStackfoldJson as ScaffoldDefinition, evaluator),
-  };
+/** The generated tree, by relative path; fails the test if the answers are rejected. */
+async function generateTree(answers: Answers): Promise<Map<string, string>> {
+  const result = await run(answers);
+  if (!result.ok) throw new Error(`unexpectedly rejected: ${result.message}`);
+  return relativeTree(result.files);
 }
 
 const BOOL_COMBINATIONS: Array<{ includeSettings: boolean; includeSkins: boolean; includeAboutHelp: boolean }> = [
@@ -131,40 +114,69 @@ const BOOL_COMBINATIONS: Array<{ includeSettings: boolean; includeSkins: boolean
   { includeSettings: true, includeSkins: true, includeAboutHelp: true },
 ];
 
-const PLAIN_TEXT = { appName: 'MyApp', description: 'A plain description' };
-const HTML_SPECIAL_TEXT = { appName: '"q" <b> & ok', description: '"d" <i> & ok' };
-const UNICODE_TEXT = { appName: 'Café 日本語', description: 'Ünïcödé déscription' };
+interface AcceptedText {
+  appName: string;
+  description: string;
+  packageName: string;
+  htmlAppName: string;
+  htmlDescription: string;
+}
 
-describe('electron-stackfold vs. electron-ts — input parity (constraints + HTML escaping)', () => {
-  describe('accepted answers: identical paths, identical content byte for byte', () => {
+const ACCEPTED_TEXTS: Record<string, AcceptedText> = {
+  plain: {
+    appName: 'MyApp',
+    description: 'A plain description',
+    packageName: 'myapp',
+    htmlAppName: 'MyApp',
+    htmlDescription: 'A plain description',
+  },
+  htmlSpecial: {
+    appName: '"q" <b> & ok',
+    description: '"d" <i> & ok',
+    packageName: 'q-b-ok',
+    htmlAppName: '&quot;q&quot; &lt;b&gt; &amp; ok',
+    htmlDescription: '&quot;d&quot; &lt;i&gt; &amp; ok',
+  },
+  unicode: {
+    appName: 'Café 日本語',
+    description: 'Ünïcödé déscription',
+    packageName: 'cafe',
+    htmlAppName: 'Café 日本語',
+    htmlDescription: 'Ünïcödé déscription',
+  },
+};
+
+describe('electron-stackfold input (constraints + escaping)', () => {
+  describe('accepted answers reach every file that shows them, escaped for its format', () => {
     for (const bools of BOOL_COMBINATIONS) {
       for (const author of ['', 'Ada Lovelace']) {
-        for (const [label, text] of Object.entries({ plain: PLAIN_TEXT, htmlSpecial: HTML_SPECIAL_TEXT, unicode: UNICODE_TEXT })) {
+        for (const [label, text] of Object.entries(ACCEPTED_TEXTS)) {
           it(`includeSettings=${bools.includeSettings} includeSkins=${bools.includeSkins} includeAboutHelp=${bools.includeAboutHelp} author=${JSON.stringify(author)} text=${label}`, async () => {
-            const { electronTs, electronStackfold } = makePlugins();
-            const answers: Answers = { ...text, author, ...bools };
+            const { appName, description, packageName, htmlAppName, htmlDescription } = text;
+            const tree = await generateTree({ appName, description, author, ...bools });
 
-            const tsResult = await run(electronTs, answers);
-            const stackfoldResult = await run(electronStackfold, answers);
+            const pkg = JSON.parse(tree.get('package.json')!);
+            expect(pkg).toMatchObject({ name: packageName, productName: appName, description });
+            expect(pkg.author).toBe(author === '' ? undefined : author);
+            expect(pkg.license).toBe(author === '' ? undefined : 'MIT');
+            expect(tree.has('LICENSE')).toBe(author !== '');
 
-            expect(tsResult.ok).toBe(true);
-            expect(stackfoldResult.ok).toBe(true);
-            if (!tsResult.ok || !stackfoldResult.ok) return;
+            const html = tree.get('src/renderer/index.html')!;
+            expect(html).toContain(`<title>${htmlAppName}</title>`);
+            expect(html).toContain(`<h1>${htmlAppName}</h1>\n      <p>${htmlDescription}</p>`);
+            expect(tree.get('README.md')!.startsWith(`# ${appName}\n\n${description}\n\n`)).toBe(true);
 
-            const tsTree = relativeTree(tsResult.files);
-            const stackfoldTree = relativeTree(stackfoldResult.files);
-
-            expect([...stackfoldTree.keys()].sort()).toEqual([...tsTree.keys()].sort());
-            for (const [path, content] of tsTree) {
-              expect(stackfoldTree.get(path), `content mismatch at "${path}"`).toBe(content);
-            }
+            // A JSON string is also a valid double-quoted YAML scalar.
+            expect(tree.get('electron-builder.yml')).toContain(
+              `appId: "com.${packageName}.app"\nproductName: ${JSON.stringify(appName)}\n`
+            );
           });
         }
       }
     }
   });
 
-  describe('rejected answers: both reject, same per-field message, no file written', () => {
+  describe('rejected answers: the exact message, and no file written', () => {
     const base: Answers = {
       appName: 'OK App',
       description: 'A description',
@@ -173,177 +185,71 @@ describe('electron-stackfold vs. electron-ts — input parity (constraints + HTM
       includeSkins: false,
       includeAboutHelp: false,
     };
-    const LONG_APP_NAME = 'a'.repeat(101);
-    const LONG_DESCRIPTION = 'a'.repeat(201);
-    const LONG_AUTHOR = 'a'.repeat(151);
 
-    const cases: Array<[string, Partial<Answers>]> = [
-      ['appName empty', { appName: '' }],
-      ['appName whitespace-only', { appName: '   ' }],
-      ['appName "!!!"', { appName: '!!!' }],
-      ['appName "..."', { appName: '...' }],
-      ['appName with newline', { appName: 'My\nApp' }],
-      ['appName over 100 chars', { appName: LONG_APP_NAME }],
-      ['description with newline', { description: 'line1\nline2' }],
-      ['description over 200 chars', { description: LONG_DESCRIPTION }],
-      ['author with newline', { author: 'a\nb' }],
-      ['author over 150 chars', { author: LONG_AUTHOR }],
-    ];
-
-    for (const [label, overrides] of cases) {
-      it(label, async () => {
-        const { electronTs, electronStackfold } = makePlugins();
-        const answers: Answers = { ...base, ...overrides };
-
-        const tsResult = await run(electronTs, answers);
-        const stackfoldResult = await run(electronStackfold, answers);
-
-        expect(tsResult.ok, `electron-ts unexpectedly accepted: ${label}`).toBe(false);
-        expect(stackfoldResult.ok, `electron-stackfold unexpectedly accepted: ${label}`).toBe(false);
-        if (tsResult.ok || stackfoldResult.ok) return;
-
-        expect(stackfoldResult.message).toBe(tsResult.message);
+    it.each<[string, Answers, string]>([
+      ['appName empty', { appName: '' }, 'appName: App name must not be empty.'],
+      ['appName whitespace-only', { appName: '   ' }, 'appName: App name must not be empty.'],
+      ['appName "!!!"', { appName: '!!!' }, 'appName: App name must contain at least one letter or digit.'],
+      ['appName "..."', { appName: '...' }, 'appName: App name must contain at least one letter or digit.'],
+      ['appName with newline', { appName: 'My\nApp' }, 'appName: App name must not contain control characters.'],
+      ['appName over 100 chars', { appName: 'a'.repeat(101) }, 'appName: App name must be 100 characters or fewer.'],
+      [
+        'description with newline',
+        { description: 'line1\nline2' },
+        'description: Description must not contain control characters.',
+      ],
+      [
+        'description over 200 chars',
+        { description: 'a'.repeat(201) },
+        'description: Description must be 200 characters or fewer.',
+      ],
+      ['author with newline', { author: 'a\nb' }, 'author: Author must not contain control characters.'],
+      ['author over 150 chars', { author: 'a'.repeat(151) }, 'author: Author must be 150 characters or fewer.'],
+    ])('%s', async (_label, overrides, problem) => {
+      expect(await run({ ...base, ...overrides })).toEqual({
+        ok: false,
+        message: `Invalid answers:\n  - ${problem}`,
+        files: new Map(),
       });
-    }
+    });
   });
 
-  describe('accepted on both (no divergence)', () => {
-    const base = { includeSettings: false, includeSkins: false, includeAboutHelp: false, author: '' };
-    const cases: Array<[string, Answers]> = [
-      ['@a/b', { ...base, appName: '@a/b', description: 'd' }],
-      ['MyApp', { ...base, appName: 'MyApp', description: 'd' }],
-      ['empty description', { ...base, appName: 'MyApp', description: '' }],
-    ];
-
-    for (const [label, answers] of cases) {
-      it(label, async () => {
-        const { electronTs, electronStackfold } = makePlugins();
-        const tsResult = await run(electronTs, answers);
-        const stackfoldResult = await run(electronStackfold, answers);
-        expect(tsResult.ok, label).toBe(true);
-        expect(stackfoldResult.ok, label).toBe(true);
-      });
-    }
+  it.each([
+    ['a scoped-looking name', { appName: '@a/b', description: 'd' }, { name: 'a-b', productName: '@a/b' }],
+    ['an empty description', { appName: 'MyApp', description: '' }, { name: 'myapp', description: '' }],
+  ])('accepts %s', async (_label, answers, expected) => {
+    const tree = await generateTree({ ...answers, author: '' });
+    expect(JSON.parse(tree.get('package.json')!)).toMatchObject(expected);
   });
 
-  /**
-   * FIX-005 closed the exception this test used to document: `constraints.trim`
-   * now normalizes the *stored* answer, not just the value checks run
-   * against (`core/constraints.ts`'s `normalizeAnswer()`, applied in
-   * `core/orchestrator.ts`'s `resolveAnswers()`). `electron-ts` trims by
-   * hand in its own `resolveContext()` (trimming an already-trimmed value is
-   * the identity, so it needed no change); `electron-stackfold` now gets the
-   * same trimmed `appName` through the orchestrator instead. A name padded
-   * with spaces therefore produces an identical tree on both sides, same as
-   * every other accepted-answer case in this file.
-   */
-  it('leading/trailing-space appName produces a byte-identical tree to electron-ts (FIX-005)', async () => {
-    const { electronTs, electronStackfold } = makePlugins();
-    const answers: Answers = {
-      appName: '  spaced  name  ',
-      description: 'd',
-      author: '',
-      includeSettings: false,
-      includeSkins: false,
-      includeAboutHelp: false,
-    };
-
-    const tsResult = await run(electronTs, answers);
-    const stackfoldResult = await run(electronStackfold, answers);
-    expect(tsResult.ok).toBe(true);
-    expect(stackfoldResult.ok).toBe(true);
-    if (!tsResult.ok || !stackfoldResult.ok) return;
-
-    const tsTree = relativeTree(tsResult.files);
-    const stackfoldTree = relativeTree(stackfoldResult.files);
-    expect([...stackfoldTree.keys()].sort()).toEqual([...tsTree.keys()].sort());
-    for (const [path, content] of tsTree) {
-      expect(stackfoldTree.get(path), `content mismatch at "${path}"`).toBe(content);
-    }
-
-    // Both sides now agree the visible title is trimmed too.
-    expect(tsTree.get('src/renderer/index.html')).toContain('<title>spaced  name</title>');
-    expect(stackfoldTree.get('src/renderer/index.html')).toContain('<title>spaced  name</title>');
+  it('trims a padded appName everywhere, keeping its inner spaces', async () => {
+    const tree = await generateTree({ appName: '  spaced  name  ', description: 'd', author: '' });
+    expect(tree.get('src/renderer/index.html')).toContain('<title>spaced  name</title>');
+    expect(tree.get('README.md')).toMatch(/^# spaced  name\n/);
+    expect(JSON.parse(tree.get('package.json')!)).toMatchObject({ name: 'spaced-name', productName: 'spaced  name' });
   });
 
-  /**
-   * FIX-008: LICENSE is plain text, so the author must appear exactly as
-   * typed; package.json is JSON, so the same value must round-trip through
-   * its escaping.
-   */
-  it('author with quotes/backslash/ampersand/angle brackets: LICENSE is raw and byte-identical to electron-ts, package.json round-trips (FIX-008)', async () => {
-    const { electronTs, electronStackfold } = makePlugins();
+  // LICENSE is plain text, so the author appears exactly as typed; package.json
+  // is JSON, so the same value must round-trip through its escaping.
+  it('an author with quotes, backslash, ampersand and angle brackets is raw in LICENSE and round-trips in package.json', async () => {
     const author = 'Ana "La Jefa" \\ Perez & <Co>';
-    const answers: Answers = {
-      appName: 'PlainApp',
-      description: 'd',
-      author,
-      includeSettings: false,
-      includeSkins: false,
-      includeAboutHelp: false,
-    };
-
-    const tsResult = await run(electronTs, answers);
-    const stackfoldResult = await run(electronStackfold, answers);
-    expect(tsResult.ok).toBe(true);
-    expect(stackfoldResult.ok).toBe(true);
-    if (!tsResult.ok || !stackfoldResult.ok) return;
-
-    const tsTree = relativeTree(tsResult.files);
-    const stackfoldTree = relativeTree(stackfoldResult.files);
-
-    expect(stackfoldTree.get('LICENSE')).toContain(` ${author}\n`);
-    expect(stackfoldTree.get('LICENSE')).toBe(tsTree.get('LICENSE'));
-    const pkg = JSON.parse(stackfoldTree.get('package.json') ?? '') as { author?: string };
-    expect(pkg.author).toBe(author);
-  });
-
-  /**
-   * Invariant 5 (aggregate additivity check, spot-checked here): plain text,
-   * no HTML-special characters, no padding — the generated tree must be
-   * exactly what `electron-ts` (untouched by this fix) produces, same as it
-   * always was for `electron-stackfold` before this fix for this exact
-   * input shape.
-   */
-  it('invariant 5: plain text with no special characters produces a byte-identical tree to electron-ts', async () => {
-    const { electronTs, electronStackfold } = makePlugins();
-    const answers: Answers = {
-      appName: 'PlainApp',
-      description: 'A plain app, nothing special.',
-      author: 'Plain Author',
-      includeSettings: true,
-      includeSkins: true,
-      includeAboutHelp: true,
-    };
-
-    const tsResult = await run(electronTs, answers);
-    const stackfoldResult = await run(electronStackfold, answers);
-    expect(tsResult.ok).toBe(true);
-    expect(stackfoldResult.ok).toBe(true);
-    if (!tsResult.ok || !stackfoldResult.ok) return;
-
-    const tsTree = relativeTree(tsResult.files);
-    const stackfoldTree = relativeTree(stackfoldResult.files);
-    expect([...stackfoldTree.keys()].sort()).toEqual([...tsTree.keys()].sort());
-    for (const [path, content] of tsTree) {
-      expect(stackfoldTree.get(path), `content mismatch at "${path}"`).toBe(content);
-    }
+    const tree = await generateTree({ appName: 'PlainApp', description: 'd', author });
+    expect(tree.get('LICENSE')).toContain(` ${author}\n`);
+    expect(JSON.parse(tree.get('package.json')!).author).toBe(author);
   });
 });
 
 describe('electron-stackfold generated package.json', () => {
   it('overrides the electron-builder transitive dependencies that have audit findings', async () => {
-    const result = await run(makePlugins().electronStackfold, {
-      ...PLAIN_TEXT,
+    const tree = await generateTree({
+      appName: 'MyApp',
+      description: 'A plain description',
       author: '',
       includeSettings: true,
       includeSkins: true,
       includeAboutHelp: true,
     });
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-
-    const pkg = JSON.parse(relativeTree(result.files).get('package.json') ?? '{}');
+    const pkg = JSON.parse(tree.get('package.json')!);
     expect(pkg.overrides).toEqual({
       '@electron/get': '^5.1.0',
       glob: '^15.0.14',
@@ -357,7 +263,7 @@ describe('electron-stackfold generated package.json', () => {
   });
 });
 
-describe('electron-stackfold scaffold.json stays in sync with scaffold.ts (D4)', () => {
+describe('electron-stackfold scaffold.json stays in sync with scaffold.ts', () => {
   it('a real `synth()` of the authoring scaffold.ts deep-equals the committed scaffold.json', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'stackfold-electron-stackfold-synth-check-'));
     try {

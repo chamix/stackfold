@@ -51,7 +51,11 @@ export async function generate(answers: Answers): Promise<GeneratedProject> {
   });
 
   return {
-    files: result.filesWritten.map((path) => ({ path, content: written.get(`/work/app/${path}`) ?? '' })),
+    files: result.filesWritten.map((path) => {
+      const content = written.get(`/work/app/${path}`);
+      if (content === undefined) throw new Error(`${path} was reported as written, but it never was`);
+      return { path, content };
+    }),
     postActions: result.postActionsRun,
     context,
   };

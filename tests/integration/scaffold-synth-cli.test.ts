@@ -503,14 +503,6 @@ export default defineScaffold({
           continue;
         }
         if (!p.endsWith('.ts') || p.endsWith('emitModule.ts')) continue;
-        // electron-ts's own `templates.ts` generates another plugin's
-        // *project* source as quoted string-literal lines (including a
-        // generated preload build script that itself imports esbuild) —
-        // that's generated-project content, never this repo's own static
-        // import, and a line-based regex can't tell the two apart from
-        // inside a quoted string. Everything else under src/ is real,
-        // non-templated TS source.
-        if (p.endsWith(join('plugins', 'electron-ts', 'templates.ts'))) continue;
         const text = readFileSync(p, 'utf8');
         if (staticEsbuildImport.test(text) || staticEsbuildRequire.test(text)) offenders.push(p);
       }

@@ -16,6 +16,7 @@ import type { ProjectOpener } from '../../infra/open.js';
 import { StaticPrompter } from '../../infra/prompter.js';
 import { printableKey } from '../placeholderWarnings.js';
 import { formatPluginListEntry } from '../pluginHelp.js';
+import { removedStackMessage } from '../removedStacks.js';
 
 /**
  * The `claude-blueprints` governance workflow drops these into a target
@@ -116,8 +117,9 @@ export async function runInit(
   const plugin = await registry.resolve(stack);
   if (!plugin) {
     stderr(
-      `stackfold init: unknown stack "${stack}". Run \`stackfold list\` to see the available stacks. ` +
-        'A plugin registered with --project is only found from its own project, up to the nearest folder with a package.json.'
+      removedStackMessage('init', stack) ??
+        `stackfold init: unknown stack "${stack}". Run \`stackfold list\` to see the available stacks. ` +
+          'A plugin registered with --project is only found from its own project, up to the nearest folder with a package.json.'
     );
     return 1;
   }

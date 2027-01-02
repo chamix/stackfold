@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
  * stubbed: the real registries, cosmiconfig, commander and picocolors run.
  *
  * Precondition: `npm run build` must have run at least once before this file
- * runs (same precondition as `electron-ts-deprecation-cli.test.ts`).
+ * runs.
  */
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -100,8 +100,9 @@ describe('real built CLI: --json', () => {
       const { stacks } = parseStdout(listResult) as { stacks: { id: string; name: string; description: string }[] };
       expect(listResult.stderr).toBe('');
       expect(stacks.map((stack) => stack.id)).toEqual(
-        expect.arrayContaining(['web-app-stackfold', 'electron-stackfold', 'electron-ts', 'node-cli-stackfold'])
+        expect.arrayContaining(['web-app-stackfold', 'electron-stackfold', 'node-cli-stackfold'])
       );
+      expect(stacks.map((stack) => stack.id)).not.toContain('electron-ts');
 
       const details: StackDetails[] = [];
       for (const stack of stacks) {

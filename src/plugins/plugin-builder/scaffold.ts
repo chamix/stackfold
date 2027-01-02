@@ -15,7 +15,7 @@
  * factory function, no injected `gitUserName` default (Task 042, confirmed
  * decision — Open item 1, option (a)). The "author" question below
  * therefore carries a plain, static `default: ''` — the same convention
- * `web-app`/`electron-ts` already use when there is no override — not a
+ * `web-app-stackfold` already uses when there is no override — not a
  * dynamic `git config user.name` lookup.
  *
  * Compile source (Task 042 review follow-up, review_report.md Blocking

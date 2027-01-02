@@ -81,6 +81,17 @@ describe('electron-stackfold plugin — questions()', () => {
     ]);
   });
 
+  it('asks each question with its exact type, text and default', () => {
+    expect(plugin.questions().map(({ id, type, message, default: value }) => ({ id, type, message, default: value }))).toEqual([
+      { id: 'appName', type: 'input', message: 'Application name', default: 'my-electron-app' },
+      { id: 'description', type: 'input', message: 'Short description', default: 'An Electron + TypeScript desktop app.' },
+      { id: 'author', type: 'input', message: 'Author (optional, used for package.json and an MIT LICENSE)', default: '' },
+      { id: 'includeSettings', type: 'confirm', message: 'Include Settings (Dark Mode)?', default: false },
+      { id: 'includeSkins', type: 'confirm', message: 'Include Skins (user-editable visual presets)?', default: false },
+      { id: 'includeAboutHelp', type: 'confirm', message: 'Include About + Help windows?', default: false },
+    ]);
+  });
+
   it.each(['appName', 'description'])('declares %s as a text question with a string default', (id) => {
     const q = question(id);
     expect(q.type).toBe('input');
@@ -770,6 +781,10 @@ describe('electron-stackfold plugin — end-to-end through the orchestrator (in-
         ensureEmptyDir: async () => {},
         writeFile: async (p, c) => {
           written.set(p, c.toString());
+        },
+        readFile: async (p) => written.get(p),
+        overwriteFile: async (p, c) => {
+          written.set(p, c);
         },
       },
       processRunner: {

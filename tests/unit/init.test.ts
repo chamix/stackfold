@@ -201,6 +201,38 @@ describe('runInit — argument handling (exit 1, nothing touched)', () => {
     expect(s.ensuredDirs).toEqual([]);
   });
 
+  it.each([['my-app'], [undefined]])('removed stack (directory: %s): exit 1, one line that names the successor', async (directory) => {
+    const s = setup();
+
+    expect(await runInit('electron-ts', directory, s.deps)).toBe(1);
+
+    expect(s.stderr).toEqual([
+      'stackfold init: "electron-ts" was removed in 3.0.0. Use "electron-stackfold", which generates the same project.',
+    ]);
+    expect(s.stdout).toEqual([]);
+    expect(s.ensuredDirs).toEqual([]);
+  });
+
+  it('a registered plugin that reuses the id of a removed stack is generated as any other', async () => {
+    const s = setup();
+    const plugin = fakePlugin('electron-ts', DEFAULT_BLUEPRINT);
+    s.deps.registry = { resolve: async (id) => (id === plugin.id ? plugin : undefined), list: async () => [plugin] };
+
+    expect(await runInit('electron-ts', 'my-app', s.deps)).toBe(0);
+
+    expect(s.stderr).toEqual([]);
+    expect(s.writes).toHaveLength(2);
+  });
+
+  it.each(['__proto__', 'constructor', 'toString'])('%s is an unknown stack, not a removed one', async (id) => {
+    const s = setup();
+
+    expect(await runInit(id, 'my-app', s.deps)).toBe(1);
+
+    expect(s.stderr).toHaveLength(1);
+    expect(s.stderr[0]).toContain(`stackfold init: unknown stack "${id}".`);
+  });
+
   it('no terminal to prompt in and no answers given: exit 1 with a clear message, nothing touched', async () => {
     const s = setup();
     s.deps.canPrompt = () => false;

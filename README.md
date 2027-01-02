@@ -41,6 +41,13 @@ stackfold info electron-stackfold  # inspect one plugin's questions/help
 stackfold init electron-stackfold ./my-app
 ```
 
+## Upgrading to 3.0.0
+
+- **`electron-ts` is removed.** Use `electron-stackfold` instead: it asks the
+  same questions and generates the same project. Projects you already generated
+  aren't affected. To keep using the old plugin, run
+  `npx stackfold@2 init electron-ts <directory>`.
+
 ## Why
 
 Built to stop re-solving the same app shell from scratch for each new
@@ -53,15 +60,9 @@ another plugin, not touching the core.
 
 Run `stackfold list` for the live, authoritative list. Currently:
 
-- **`electron-ts`** — Deprecated since 2.6.0, removal planned for 3.0.0 —
-  use `electron-stackfold` (same output). Electron + TypeScript desktop
-  app shell (sandboxed windows, external-link policy, narrow preload
-  bridge), with optional Settings (Dark Mode), Skins, and About/Help
-  features.
 - **`electron-stackfold`** — Electron + TypeScript desktop app shell
-  (sandboxed windows, external-link policy, narrow preload bridge);
-  successor of the deprecated `electron-ts`. The recommended entry for
-  new projects.
+  (sandboxed windows, external-link policy, narrow preload bridge), with
+  optional Settings (Dark Mode), Skins, and About/Help features.
 - **`web-app-stackfold`** — a web app: a single, dependency-free
   standalone HTML file, or a Vite-powered SPA in React, Vue, or plain
   vanilla TS. One `appType` question selects the variant.
@@ -263,7 +264,8 @@ question and without `details`:
   cannot represent. `init` reports the answers it rejects.
 - **Streams and exit code:** stdout is a single JSON document without colors;
   warnings and errors go to stderr. An unknown stack exits with code 1 and
-  leaves stdout empty.
+  leaves stdout empty. So does a [removed stack](#upgrading-to-300), with one
+  line on stderr that names its successor. `init` treats both the same way.
 - **Compatibility:** the format follows SemVer. A minor release may add
   fields, so ignore the ones you don't know. Removing or changing a field
   requires a major release.
@@ -534,16 +536,10 @@ from an external plugin](#composing-fragments-from-an-external-plugin)
 below. Ready-made ones ship in `stackfold/fragments`; see [Official
 fragments](#official-fragments).
 
-This authoring system is how 6 of the 7 built-in plugins
+This authoring system is how all 6 built-in plugins
 (`electron-stackfold`, `web-app-stackfold`, `plugin-builder`,
 `plugin-scaffold`, `node-http-api-stackfold`, `node-cli-stackfold`) are
-built today.
-`electron-ts` is hand-written instead,
-via the `questions()`/`buildBlueprint()` plugin contract directly — it's
-the last plugin built that way, and is now deprecated in favor of the
-declarative `electron-stackfold` (see [Built-in
-plugins](#built-in-plugins) above). See the
-[CHANGELOG](./CHANGELOG.md) for the full release history.
+built. See the [CHANGELOG](./CHANGELOG.md) for the full release history.
 
 ## Authoring a plugin without a repo checkout
 
@@ -1261,10 +1257,10 @@ src/
   core/       domain types + pure orchestration logic (no I/O):
               types, orchestrator, the declarative scaffold-authoring
               compiler (authoring.ts), validation
-  plugins/    one folder per built-in stack (electron-ts,
-              electron-stackfold, web-app-stackfold, plugin-builder,
-              plugin-scaffold, node-http-api-stackfold,
-              node-cli-stackfold), each implementing the plugin contract
+  plugins/    one folder per built-in stack (electron-stackfold,
+              web-app-stackfold, plugin-builder, plugin-scaffold,
+              node-http-api-stackfold, node-cli-stackfold), each
+              implementing the plugin contract
   infra/      adapters: file system, git/process execution (execa),
               prompts (@inquirer), the composite + dynamic plugin
               registries, expression evaluation (json-logic-js)

@@ -2,11 +2,9 @@
  * Shared, pure string-derivation helpers (Task 036,
  * .agents/specs/arch-001-task036-derived-answers.md §Step 1 item 3).
  *
- * Originally lived inside `plugins/electron-ts/templates.ts` as that
- * plugin's own private helpers; moved here, verbatim in behavior (save for
- * `toBridgeGlobal`'s now-explicit `suffix`), so a second plugin (and the new
- * `deriveAnswer` hook action in `core/authoring.ts`) can reuse the exact
- * same derivation instead of re-implementing it. Pure data in, data out — no
+ * Shared so that every plugin, and the `deriveAnswer` hook action in
+ * `core/authoring.ts`, reuses the exact same derivation instead of
+ * re-implementing it. Pure data in, data out — no
  * I/O, no `answers` dependency, no clock reads — so it sits comfortably in
  * `core/` under the Inward Dependency Rule (`core/authoring.ts`'s own header
  * comment): depends only on `core/validation.ts` for the shared
