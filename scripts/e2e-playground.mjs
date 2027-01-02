@@ -5,7 +5,7 @@
  * meant to be driven by a human in real time, which Vitest has no way to
  * assert on.
  *
- * Scaffolds a real electron-ts project via the actual `stackfold` CLI
+ * Scaffolds a real electron-stackfold project via the actual `stackfold` CLI
  * console (the same `node dist/cli/index.js init ...` a published install
  * would run — not the plugin API in-process), installs + builds it for
  * real, then hands off to Playwright's interactive UI mode against the
@@ -63,7 +63,7 @@ async function main() {
     [
       join(REPO_ROOT, 'dist/cli/index.js'),
       'init',
-      'electron-ts',
+      'electron-stackfold',
       PROJECT_DIR,
       '--answer',
       'appName=Playground App',

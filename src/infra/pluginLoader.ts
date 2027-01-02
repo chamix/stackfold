@@ -1,8 +1,7 @@
 /**
  * Plugin registry (GoF Registry) — maps a stable stack id to a
  * `StackfoldPlugin` instance, so the orchestrator only ever sees "a
- * StackfoldPlugin", never an `if (id === "electron-ts")` chain
- * (initial_scaffold.md, "Pattern Application"; functional_domain §3.5).
+ * StackfoldPlugin", never an `if (id === "electron-stackfold")` chain.
  *
  * Was "deliberately a simple static registry for now" — that "for now" ended
  * at Task 049/SK-ADR-005 (ARCH-002): `infra/dynamicPluginRegistry.ts` now

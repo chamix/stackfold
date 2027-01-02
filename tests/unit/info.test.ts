@@ -53,6 +53,45 @@ describe('runInfo', () => {
   });
 });
 
+describe.each([{ json: false }, { json: true }])('runInfo on a removed stack, %j', (options) => {
+  async function info(id: string, plugins: StackfoldPlugin[] = []) {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const registry: PluginRegistry = {
+      resolve: async (wanted) => plugins.find((plugin) => plugin.id === wanted),
+      list: async () => plugins,
+    };
+    const code = await runInfo(id, { registry, stdout: (l) => stdout.push(l), stderr: (l) => stderr.push(l) }, options);
+    return { code, stdout, stderr };
+  }
+
+  it('names the successor in one stderr line, prints nothing on stdout and returns 1', async () => {
+    expect(await info('electron-ts')).toEqual({
+      code: 1,
+      stdout: [],
+      stderr: [
+        'stackfold info: "electron-ts" was removed in 3.0.0. Use "electron-stackfold", which generates the same project.',
+      ],
+    });
+  });
+
+  it('describes a registered plugin that reuses the id', async () => {
+    const result = await info('electron-ts', [fakePlugin('electron-ts', 'external description')]);
+
+    expect(result.code).toBe(0);
+    expect(result.stdout.join('\n')).toContain('external description');
+    expect(result.stderr).toEqual([]);
+  });
+
+  it.each(['__proto__', 'constructor', 'toString'])('%s is an unknown stack, not a removed one', async (id) => {
+    const result = await info(id);
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toHaveLength(1);
+    expect(result.stderr[0]).toContain(`stackfold info: unknown stack "${id}".`);
+  });
+});
+
 describe('info --json', () => {
   const plugin: StackfoldPlugin = {
     ...fakePlugin('fake', 'fake description', { name: 'Fake Stack', details: 'More prose.' }),

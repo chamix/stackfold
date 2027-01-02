@@ -75,8 +75,8 @@ describe('plugin-builder — its own ScaffoldDefinition (D-A, Task 042)', () => 
   // Replaces v1's "author default (D3, Open Item)" describe block (dropped
   // entirely — Task 042, Open item 1, option (a)): there is no more dynamic
   // `gitUserName()` injection. The "author" question now carries the same
-  // plain, static `default: ''` convention `web-app`/`electron-ts` already
-  // use when there is no override.
+  // plain, static `default: ''` convention `web-app-stackfold` already
+  // uses when there is no override.
   it('the "author" question carries a plain, static default (\'\') — no dynamic git-identity lookup', () => {
     const plugin = compileScaffold(definition as ScaffoldDefinition, new JsonLogicExpressionEvaluator());
     const authorQuestion = plugin.questions().find((q) => q.id === 'author');
@@ -133,11 +133,11 @@ describe('plugin-builder — registration round-trip (D2/D6, patchFile against s
 
   const MOCK_CLI_INDEX = `import { StaticPluginRegistry } from '../infra/pluginLoader.js';
 // stackfold-plugin-imports:start
-import { electronTsPlugin } from '../plugins/electron-ts/index.js';
+import { samplePlugin } from '../plugins/sample/index.js';
 // stackfold-plugin-imports:end
 
 const registry = new StaticPluginRegistry([
-  electronTsPlugin,
+  samplePlugin,
   // stackfold-plugin-registry:end
 ]);
 `;
@@ -158,11 +158,11 @@ const registry = new StaticPluginRegistry([
     expect(patched).toBe(
       `import { StaticPluginRegistry } from '../infra/pluginLoader.js';
 // stackfold-plugin-imports:start
-import { electronTsPlugin } from '../plugins/electron-ts/index.js';
+import { samplePlugin } from '../plugins/sample/index.js';
 // stackfold-plugin-imports:end
 
 const registry = new StaticPluginRegistry([
-  electronTsPlugin,
+  samplePlugin,
   compileScaffold((await import('../plugins/my-cool-plugin/scaffold.json', { with: { type: 'json' } })).default as ScaffoldDefinition, expressionEvaluator),
   // stackfold-plugin-registry:end
 ]);
@@ -250,11 +250,11 @@ describe('plugin-builder — postInit hook ordering (D-C): a failed synth never 
 
   const MOCK_CLI_INDEX = `import { StaticPluginRegistry } from '../infra/pluginLoader.js';
 // stackfold-plugin-imports:start
-import { electronTsPlugin } from '../plugins/electron-ts/index.js';
+import { samplePlugin } from '../plugins/sample/index.js';
 // stackfold-plugin-imports:end
 
 const registry = new StaticPluginRegistry([
-  electronTsPlugin,
+  samplePlugin,
   // stackfold-plugin-registry:end
 ]);
 `;
@@ -291,7 +291,7 @@ const registry = new StaticPluginRegistry([
 // writeFile step (src/plugins/plugin-builder/scaffold.ts) now escapes them.
 // This is checked by actually parsing the generated output with the
 // TypeScript compiler (`ts.transpileModule`, the same convention already
-// used in electron-ts-plugin.test.ts/-tier2.test.ts/web-app-spa-plugin-tier3.test.ts
+// used in electron-stackfold-generation.test.ts/-tier2.test.ts/web-app-stackfold-plugin-tier3.test.ts
 // for "does this generated TS actually parse"), not just a substring match.
 describe('plugin-builder — generated scaffold.ts escapes apostrophes in displayName/description (review_report.md Blocking #2)', () => {
   it('produces syntactically valid TS when description/displayName contain an apostrophe', () => {

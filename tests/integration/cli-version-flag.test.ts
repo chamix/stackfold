@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
  * `init -v` is deliberately not pinned (incidental commander behavior).
  *
  * Precondition: `npm run build` must have run at least once before this file
- * runs (same precondition as `electron-ts-deprecation-cli.test.ts`).
+ * runs.
  */
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');

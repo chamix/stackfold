@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { NodeFileWriter } from '../../src/infra/fs.js';
 import type { Answers, QuestionDefinition } from '../../src/core/types.js';
 import {
@@ -508,6 +509,81 @@ describe('electron-stackfold plugin — static-window CSP (About/Help)', () => {
   });
 });
 
+describe('electron-stackfold plugin — content digest', () => {
+  // LICENSE carries the current year. Mid-year, so no time zone changes it.
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2031, 5, 15) });
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
+  // One SHA-256 per generated path, over its content in the 8 flag combinations.
+  // It catches the changes that no other test looks for. Update an entry only
+  // after an intended template change, once you have read the diff of the
+  // generated project.
+  const EXPECTED_DIGESTS: Record<string, string> = {
+    '.github/workflows/ci.yml': '8cfc2f5db4888a7b680d4fd79ce1ee6985e288ff6ebada2b8a28d8c0439b267b',
+    '.github/workflows/release.yml': 'b4038dcac35b28c8ad20166a09f4239d946113fd57418dca9f723016a30cbf0e',
+    '.gitignore': 'c3e7b1f51532c5a0176e9d2f061c8333389f83b30c88f58ddd1144fc4bd4fe2f',
+    'LICENSE': '381d5b43f353ecae62affef3cc02a325352adcf1d6eaaaa56812458b6612bd1a',
+    'README.md': '759920afa88d536e7c5255b1eefb32e71569505e526996df26c5cd00c2d9beed',
+    'electron-builder.yml': 'aca0b1e43e205b55b29be5b8340ec84eea1230ae0f40d564adf912c13e6a608f',
+    'help.md': '983190f4acff2cf4bb614ef0365505acb71be3b676d26a385794ec6a43adb214',
+    'package.json': 'd7669dec4929bf17320d80ddac414c1eea6107e85b41658ce25a3eb8ec336b9c',
+    'playwright.config.ts': '033cf4dfec99b7e1885fd1db80391750e3ff69469276fe8b5a261e05e8609677',
+    'scripts/build.mjs': '51aa42e55caef3887cc4453f1cfe61132a55aeae6e104521ea1eacaaf3ba734b',
+    'src/main/aboutWindow.ts': '6487c52f3ce62706f5db66b54870263b85d285d4bc8212f1bbb1bee25dea6b33',
+    'src/main/atomicWriteFile.ts': 'fb0fadf579e4b13dd84516c53cfc06ec07b5aed862dc6a5af6e7747b53a7b536',
+    'src/main/helpWindow.ts': 'a3c3cc3ea7d957eada2855b73dc8852fc2b35cd3b6b20f141729c850f5e3f35f',
+    'src/main/index.ts': 'd9e3ab2b6cfa2762cfd62e661782b6e4ba2ae14f31405bfa6e0ce467171f1ee1',
+    'src/main/ipc.ts': 'cec05a1bdec2a39607d214e7effeb8204d2c4b2d2f1a458373266672fe6ddafa',
+    'src/main/linkPolicy.ts': 'bbf96fa082fc1f9692bc1f86a2b8870d3b0a9f6480ff4fde57bea3b0a654c543',
+    'src/main/menu.ts': '73e1f2599c99bd56dd8947cf3d40ed54783985c243abd99508c55696d9b76b3e',
+    'src/main/settings.ts': 'adb95a39ac87cc3aecdc69d29d12fc5045a7d7a612079f7d78028f9f628b634b',
+    'src/main/settingsStore.ts': 'f57667e2618164b7b21c75a119c246908e9a5791af582b5147b0401f2be2cc43',
+    'src/main/skins.ts': '9ee2d53b3ffee71a6d9ad78296397556d4e29505508e46219cf8af724d8c0104',
+    'src/main/skinsStore.ts': '96ca6a35ec6a22eb47e91858ccdad37ddf460fd5d5b68e44068ad3c6c30df6ce',
+    'src/main/staticWindowShell.ts': 'dc64ce7fe0795dd52c7530bd92469c39d393820d4d3c506caa24e14ab800f0af',
+    'src/main/windowConfig.ts': '07af9978b977ebe867cb04c812bdfaf9953644f2020a7727ec6babad0c6629dc',
+    'src/preload/api.ts': '7bd9875bb33c6064b0ece5838e46a2315322fb10018a4311696cc9cfec692a32',
+    'src/preload/index.ts': '60f9d6d05124800e13cb79615c4320c7bd3a6f84af818c6d8546023498d2978c',
+    'src/renderer/app.css': '20797911fa032c0ef07c584fe79129665074c38bb30c691009f9164c709525b2',
+    'src/renderer/index.html': '0432a94fcf6fcbca11ae600af6bac94355755d80a005787d5cbf0f9faed4a798',
+    'src/renderer/skins.ts': 'e31fe25d6acb8f1ee2bc4d65f902304c971408fd33b912ef985fddc717e4fa12',
+    'src/renderer/theme.ts': '5971cfbc1507f823f200b4fd51c6d58844ca6d44a316a2e2196b679993688618',
+    'tests/e2e/smoke.spec.ts': '8d90e775cdab7b60387b3b456e713aff55ddc8f3236a1bfbc455c81c6adb3105',
+    'tests/e2e/support/fixtures.ts': '7c3ada5063b6b64bb151fe05377a42e3ff586123d35eebd400f50124110d8981',
+    'tests/e2e/support/pollUntilStable.ts': 'fb7f860b116485c0b2a5cac1e63e1c612e3177c2747fb66d9fc3884145e4806b',
+    'tests/unit/pollUntilStable.test.ts': '8423d27a6b97d44a08352a78209599b213756d310471e29442b744b2ff817d8d',
+    'third-party-notices.json': 'f55eec52330edd698427567d3f9928c6183c1009ee0a38b0862e06b1d37de9d7',
+    'tsconfig.base.json': 'edcede9f46226fcd75ca6d2ff87baf116854a643ed66c77cb3b04b2862f743d1',
+    'tsconfig.json': '68ef284eb1fb91fbcd8344aa988648c0bb9fc7fafc4b5d279384c2acf76beaf4',
+    'tsconfig.main.json': '8fdd5e86515dde8e3159d59c1c88ab1aaa976ed956739f6f3cc9f33f54084493',
+    'tsconfig.renderer.json': '0ae15d28a2659cb98b3f9105f642f78b86c91685ef6fe6d7056d2d97e34119a9',
+    'tsconfig.typecheck.json': '4bddb162ebaa0d1c551e689d36d1da7cea7db94d47e6929f41820ab251c27f05',
+    'vitest.config.ts': 'df437d33af60c44a377ec0758e97b1e8f6b97867089e549e0ac501c77d5ac04c',
+  };
+
+  it('every generated file has its expected content in the 8 flag combinations', async () => {
+    const projects = await Promise.all(
+      ALL_COMBINATIONS.map(async (flags) => {
+        const { files } = await generate(answersFor(flags));
+        return new Map(files.map(({ path, content }) => [path, content.toString()]));
+      })
+    );
+    const paths = [...new Set(projects.flatMap((project) => [...project.keys()]))].sort();
+    const digests = Object.fromEntries(
+      paths.map((path) => {
+        // null marks a combination without the file, so moving it to another one changes the digest.
+        const contents = JSON.stringify(projects.map((project) => project.get(path) ?? null));
+        return [path, createHash('sha256').update(contents, 'utf8').digest('hex')];
+      })
+    );
+    expect(digests).toEqual(EXPECTED_DIGESTS);
+  });
+});
+
 describe('electron-stackfold plugin — no free-text answer ever interpolated into generated TypeScript (Tier-2 files)', () => {
   it('Settings/Skins/AboutHelp templates never embed free-text answers verbatim', async () => {
     const answers = {
@@ -612,12 +688,34 @@ describe('electron-stackfold plugin — self-healing persisted-file behavior (re
     );
     await writeFile(
       join(electronStubDir, 'index.mjs'),
-      [
-        'export const handleCalls = [];',
-        'export const ipcMain = { handle(channel, cb) { handleCalls.push({ channel, cb }); } };',
-        `export const app = { getPath: () => ${JSON.stringify(userDataDir)} };`,
-        '',
-      ].join('\n')
+      `import { EventEmitter } from 'node:events';
+export const handleCalls = [];
+export const ipcMain = { handle(channel, cb) { handleCalls.push({ channel, cb }); } };
+export const openedWindows = [];
+export const hooks = { windowCreated() {} };
+export class BrowserWindow extends EventEmitter {
+  static getAllWindows() { return openedWindows.filter((window) => !window.isClosed); }
+  isClosed = false;
+  loadedUrl = '';
+  sent = [];
+  webContents = { id: openedWindows.length + 1, send: (channel, payload) => this.sent.push({ channel, payload }) };
+  constructor() { super(); openedWindows.push(this); hooks.windowCreated(); }
+  setMenu() {}
+  show() {}
+  focus() {}
+  async loadURL(url) { this.loadedUrl = url; }
+  close() { this.isClosed = true; this.emit('closed'); }
+}
+export const app = {
+  getPath: () => ${JSON.stringify(userDataDir)},
+  getAppPath: () => ${JSON.stringify(dir)},
+  on() {},
+  whenReady: async () => {},
+  quit() {},
+};
+export const Menu = { setApplicationMenu() {}, buildFromTemplate: (template) => template };
+export const shell = { openExternal: async () => {} };
+`
     );
 
     for (const [name, content] of Object.entries(files)) {
@@ -786,6 +884,351 @@ describe('electron-stackfold plugin — self-healing persisted-file behavior (re
       const trustedEvent = { sender: { id: 9102 } };
       expect(registration.cb(trustedEvent)).toEqual([]);
     });
+  });
+
+  interface FakeWindow {
+    isClosed: boolean;
+    loadedUrl: string;
+    sent: { channel: string; payload: unknown }[];
+    webContents: { id: number };
+    close(): void;
+    emit(event: string): void;
+  }
+
+  const loadedHtml = (window: FakeWindow): string =>
+    decodeURIComponent(window.loadedUrl.replace('data:text/html,', ''));
+
+  /** Emits every main-process file of one project in its own directory, so no state leaks between tests. */
+  async function emitMainProcess(name: string, flags: Parameters<typeof answersFor>[0]) {
+    const userDataDir = join(workDir, `${name}-userdata`);
+    await mkdir(userDataDir, { recursive: true });
+    const sources: Record<string, string> = {};
+    for (const { path, content } of (await generate(answersFor(flags))).files) {
+      if (path.startsWith('src/main/')) sources[path.slice('src/main/'.length)] = content.toString();
+    }
+    const dir = await emitModule(name, sources, userDataDir);
+    const load = (file: string) => import(pathToFileURL(join(dir, file)).href);
+    const electron = (await load('node_modules/electron/index.mjs')) as {
+      handleCalls: { channel: string; cb: (event: unknown, ...args: unknown[]) => unknown }[];
+      openedWindows: FakeWindow[];
+      hooks: { windowCreated(): void };
+    };
+    return { dir, userDataDir, load, electron };
+  }
+
+  describe('About and Help windows', () => {
+    it.each([
+      ['aboutWindow.js', 'openAboutWindow'],
+      ['helpWindow.js', 'openHelpWindow'],
+    ])('%s loads a page whose CSP denies everything except its own style', async (file, open) => {
+      const { load, electron } = await emitMainProcess(`csp-${open}`, { includeAboutHelp: true });
+      (await load(file))[open]();
+
+      const html = loadedHtml(electron.openedWindows[0]!);
+      const style = html.match(/<style>([\s\S]*?)<\/style>/)![1]!;
+      const policy = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]*)" \/>/)![1]!;
+      expect(policy.split('; ')).toEqual([
+        "default-src 'none'",
+        `style-src 'sha256-${createHash('sha256').update(style, 'utf8').digest('base64')}'`,
+        "script-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+      ]);
+    });
+
+    it.each([
+      ['aboutWindow.js', 'openAboutWindow', 'closeAboutWindow'],
+      ['helpWindow.js', 'openHelpWindow', 'closeHelpWindow'],
+    ])('%s: %s() opens a window that %s() closes, and it can be opened again', async (file, open, close) => {
+      const { load, electron } = await emitMainProcess(`close-${open}`, { includeAboutHelp: true });
+      const mod = await load(file);
+      expect(() => mod[close]()).not.toThrow();
+
+      mod[open]();
+      expect(electron.openedWindows.map((window) => window.isClosed)).toEqual([false]);
+      mod[close]();
+      expect(electron.openedWindows.map((window) => window.isClosed)).toEqual([true]);
+
+      mod[open]();
+      expect(electron.openedWindows.map((window) => window.isClosed)).toEqual([true, false]);
+    });
+
+    it('escapeHtml() escapes the five characters that are special in HTML', async () => {
+      const { load } = await emitMainProcess('escape-html', { includeAboutHelp: true });
+      const { escapeHtml } = await load('staticWindowShell.js');
+      expect(escapeHtml(`<a b="c" d='e'>&amp;`)).toBe('&lt;a b=&quot;c&quot; d=&#39;e&#39;&gt;&amp;amp;');
+    });
+
+    it('About escapes everything it reads from package.json and third-party-notices.json', async () => {
+      const { dir, load, electron } = await emitMainProcess('escape-about', { includeAboutHelp: true });
+      const raw = (field: string): string => `<i>${field}</i> & "co"`;
+      const escaped = (field: string): string => `&lt;i&gt;${field}&lt;/i&gt; &amp; &quot;co&quot;`;
+      await writeFile(
+        join(dir, 'package.json'),
+        JSON.stringify({
+          type: 'module',
+          productName: raw('app'),
+          version: raw('version'),
+          description: raw('description'),
+          author: raw('author'),
+        })
+      );
+      await writeFile(
+        join(dir, 'third-party-notices.json'),
+        JSON.stringify([{ name: raw('notice'), version: raw('notice version'), license: raw('license') }])
+      );
+
+      (await load('aboutWindow.js')).openAboutWindow();
+
+      const html = loadedHtml(electron.openedWindows[0]!);
+      expect(html).toContain(`<title>About ${escaped('app')}</title>`);
+      expect(html).toContain(`<h1>${escaped('app')}</h1>`);
+      expect(html).toContain(`<p>${escaped('description')}</p>`);
+      expect(html).toContain(`<dt>Version</dt><dd>${escaped('version')}</dd>`);
+      expect(html).toContain(`<dt>Author</dt><dd>${escaped('author')}</dd>`);
+      expect(html).toContain(`<li>${escaped('notice')} ${escaped('notice version')} — ${escaped('license')}</li>`);
+      expect(html).not.toContain('<i>');
+    });
+
+    it('Help escapes help.md', async () => {
+      const { dir, load, electron } = await emitMainProcess('escape-help', { includeAboutHelp: true });
+      await writeFile(join(dir, 'help.md'), '# Tips & <i>"tricks"</i>');
+
+      (await load('helpWindow.js')).openHelpWindow();
+
+      expect(loadedHtml(electron.openedWindows[0]!)).toContain(
+        '<pre># Tips &amp; &lt;i&gt;&quot;tricks&quot;&lt;/i&gt;</pre>'
+      );
+    });
+  });
+
+  describe('main window', () => {
+    // Above the default of 1 s, for a loaded machine; below the 5 s test timeout.
+    const WAIT = { timeout: 4_000 };
+    const WITH_PERSISTED_STATE = ALL_COMBINATIONS.filter((flags) => flags.includeSettings || flags.includeSkins);
+
+    /** Starts the emitted app with the given files already in its user data directory. */
+    async function startApp(name: string, flags: (typeof ALL_COMBINATIONS)[number], skins: unknown[]) {
+      const app = await emitMainProcess(`${name}-${Object.values(flags).join('-')}`, flags);
+      const persist = async (darkMode: boolean, persistedSkins: unknown[]): Promise<void> => {
+        await writeFile(join(app.userDataDir, 'settings.json'), JSON.stringify({ darkMode }));
+        await writeFile(join(app.userDataDir, 'skins.json'), JSON.stringify({ skins: persistedSkins }));
+      };
+      await persist(true, skins);
+
+      const settingsStore = flags.includeSettings ? await app.load('settingsStore.js') : undefined;
+      const skinsStore = flags.includeSkins ? await app.load('skinsStore.js') : undefined;
+      const state = () => ({ settings: settingsStore?.getSettings(), skins: skinsStore?.getSkins() });
+      let stateAtCreation: unknown;
+      app.electron.hooks.windowCreated = () => {
+        stateAtCreation = state();
+      };
+
+      await app.load('index.js');
+      await vi.waitFor(() => expect(app.electron.openedWindows).toHaveLength(1), WAIT);
+      return { ...app, window: app.electron.openedWindows[0]!, persist, state, stateAtCreation };
+    }
+
+    it.each(WITH_PERSISTED_STATE)('loads the persisted state before it is created, for %j', async (flags) => {
+      const skins = [{ name: 'saved', css: 'body { color: red; }' }];
+      const { stateAtCreation } = await startApp('startup', flags, skins);
+
+      expect(stateAtCreation).toEqual({
+        settings: flags.includeSettings ? { darkMode: true } : undefined,
+        skins: flags.includeSkins ? { skins } : undefined,
+      });
+    });
+
+    it.each(WITH_PERSISTED_STATE)('re-reads the persisted state on focus and forwards it, for %j', async (flags) => {
+      const { window, persist, state } = await startApp('focus', flags, []);
+      const skins = [{ name: 'edited', css: 'body { color: blue; }' }];
+      await persist(false, skins);
+
+      window.emit('focus');
+
+      // The two files are read at the same time, so the messages arrive in any order.
+      const forwarded = [
+        ...(flags.includeSettings ? [{ channel: 'my-cool-app:settings:changed', payload: { darkMode: false } }] : []),
+        ...(flags.includeSkins ? [{ channel: 'my-cool-app:skins:onChange', payload: skins }] : []),
+      ];
+      await vi.waitFor(() => {
+        expect(window.sent).toHaveLength(forwarded.length);
+        expect(window.sent).toEqual(expect.arrayContaining(forwarded));
+      }, WAIT);
+      expect(state()).toEqual({
+        settings: flags.includeSettings ? { darkMode: false } : undefined,
+        skins: flags.includeSkins ? { skins } : undefined,
+      });
+    });
+
+    it.each(WITH_PERSISTED_STATE)('is trusted by the IPC handlers only until it closes, for %j', async (flags) => {
+      const { window, electron } = await startApp('trust', flags, []);
+      const event = { sender: { id: window.webContents.id } };
+      const readers = electron.handleCalls.filter(({ channel }) => /:(get|list)$/.test(channel));
+      expect(readers).toHaveLength(Number(flags.includeSettings) + Number(flags.includeSkins));
+
+      for (const { channel, cb } of readers) expect(() => cb(event), channel).not.toThrow();
+      window.close();
+      for (const { channel, cb } of readers) expect(() => cb(event), channel).toThrow(/untrusted sender/);
+    });
+
+    // Each combination renders its own 'closed' handler.
+    it.each(WITH_PERSISTED_STATE)(
+      'forwards changes to the renderer until the window closes, for %j',
+      async (flags) => {
+        const name = `main-${Object.values(flags).join('-')}`;
+        const { load, electron } = await emitMainProcess(name, flags);
+        await load('index.js');
+        await vi.waitFor(() => expect(electron.openedWindows).toHaveLength(1), WAIT);
+        const window = electron.openedWindows[0]!;
+
+        const skins = [{ name: 'dark', css: 'body { color: red; }' }];
+        const change = async (): Promise<void> => {
+          if (flags.includeSettings) await (await load('settingsStore.js')).setSettings({ darkMode: true });
+          if (flags.includeSkins) await (await load('skinsStore.js')).setSkins(skins);
+        };
+        const expected = [
+          ...(flags.includeSettings ? [{ channel: 'my-cool-app:settings:changed', payload: { darkMode: true } }] : []),
+          ...(flags.includeSkins ? [{ channel: 'my-cool-app:skins:onChange', payload: skins }] : []),
+        ];
+
+        await change();
+        expect(window.sent).toEqual(expected);
+
+        window.close();
+        await change();
+        expect(window.sent).toEqual(expected);
+      }
+    );
+  });
+
+  describe('IPC handlers', () => {
+    const untrusted = { sender: { id: 9201 } };
+    const trusted = { sender: { id: 9202 } };
+
+    it('every settings handler rejects an untrusted sender, and settings:set changes nothing', async () => {
+      const { userDataDir, load, electron } = await emitMainProcess('ipc-settings', { includeSettings: true });
+      const store = await load('settingsStore.js');
+      store.registerSettingsIpcHandlers();
+      (await load('ipc.js')).trustWebContents(trusted.sender.id);
+
+      expect(electron.handleCalls.map((call) => call.channel)).toEqual([
+        'my-cool-app:settings:get',
+        'my-cool-app:settings:set',
+      ]);
+      for (const { channel, cb } of electron.handleCalls) {
+        expect(() => cb(untrusted, { darkMode: true }), channel).toThrow(/untrusted sender/);
+      }
+      expect(store.getSettings()).toEqual({ darkMode: false });
+      await expect(stat(join(userDataDir, 'settings.json'))).rejects.toThrow();
+
+      await electron.handleCalls[1]!.cb(trusted, { darkMode: true });
+      expect(store.getSettings()).toEqual({ darkMode: true });
+    });
+
+    it('every skins handler rejects an untrusted sender, and skins:setActive changes nothing', async () => {
+      const { load, electron } = await emitMainProcess('ipc-skins', { includeSkins: true });
+      const store = await load('skinsStore.js');
+      await store.setSkins([{ name: 'dark', css: '' }]);
+      store.registerSkinsIpcHandlers();
+      (await load('ipc.js')).trustWebContents(trusted.sender.id);
+
+      expect(electron.handleCalls.map((call) => call.channel)).toEqual([
+        'my-cool-app:skins:list',
+        'my-cool-app:skins:getActive',
+        'my-cool-app:skins:setActive',
+      ]);
+      for (const { channel, cb } of electron.handleCalls) {
+        expect(() => cb(untrusted, 'dark'), channel).toThrow(/untrusted sender/);
+      }
+      expect(store.getActiveSkinName()).toBeUndefined();
+
+      electron.handleCalls[2]!.cb(trusted, 'dark');
+      expect(electron.handleCalls[1]!.cb(trusted)).toBe('dark');
+    });
+
+    it.each([[42], [undefined], [['dark']]])('skins:setActive rejects %j, which is not a string', async (name) => {
+      const { load, electron } = await emitMainProcess(`ipc-not-string-${typeof name}`, { includeSkins: true });
+      const store = await load('skinsStore.js');
+      await store.setSkins([{ name: 'dark', css: '' }]);
+      store.registerSkinsIpcHandlers();
+      (await load('ipc.js')).trustWebContents(trusted.sender.id);
+
+      const setActive = electron.handleCalls.find((call) => call.channel === 'my-cool-app:skins:setActive')!;
+      expect(() => setActive.cb(trusted, name)).toThrow('skins:setActive requires a string skin name');
+      expect(store.getActiveSkinName()).toBeUndefined();
+    });
+  });
+
+  describe('a failed re-read on focus', () => {
+    // undefined: the file was deleted while the app was open.
+    const UNREADABLE: [string, string | undefined][] = [
+      ['invalid JSON', 'not json {{{'],
+      ['the wrong shape', '{"unexpected":true}'],
+      ['no file', undefined],
+    ];
+
+    it.each(UNREADABLE)('keeps the current settings and notifies no one: %s', async (label, content) => {
+      const { userDataDir, load } = await emitMainProcess(`reread-settings-${label}`, { includeSettings: true });
+      const store = await load('settingsStore.js');
+      // Not the default value: falling back to the defaults must fail this test.
+      await store.setSettings({ darkMode: true });
+      const notified: unknown[] = [];
+      store.onSettingsChange((settings: unknown) => notified.push(settings));
+
+      const path = join(userDataDir, 'settings.json');
+      if (content === undefined) await rm(path);
+      else await writeFile(path, content);
+      await store.rereadSettingsOnFocus();
+
+      expect(store.getSettings()).toEqual({ darkMode: true });
+      expect(notified).toEqual([]);
+    });
+
+    it.each(UNREADABLE)('keeps the current skins and notifies no one: %s', async (label, content) => {
+      const { userDataDir, load } = await emitMainProcess(`reread-skins-${label}`, { includeSkins: true });
+      const store = await load('skinsStore.js');
+      const skins = [{ name: 'dark', css: 'body { color: red; }' }];
+      await store.setSkins(skins);
+      store.setActiveSkinName('dark');
+      const notified: unknown[] = [];
+      store.onSkinsChange((changed: unknown) => notified.push(changed));
+
+      const path = join(userDataDir, 'skins.json');
+      if (content === undefined) await rm(path);
+      else await writeFile(path, content);
+      await store.rereadSkinsOnFocus();
+
+      expect(store.getSkins()).toEqual({ skins });
+      expect(store.getActiveSkinName()).toBe('dark');
+      expect(notified).toEqual([]);
+    });
+  });
+
+  it('a skins.json with the wrong shape is backed up before self-healing', async () => {
+    const { userDataDir, load } = await emitMainProcess('skins-wrong-shape', { includeSkins: true });
+    const wrongShape = '{"skins":[{"name":"mine","colour":"red"}]}';
+    await writeFile(join(userDataDir, 'skins.json'), wrongShape);
+    const store = await load('skinsStore.js');
+
+    await store.loadSkinsAtStartup();
+
+    expect(store.getSkins()).toEqual({ skins: [] });
+    expect(await readFile(join(userDataDir, 'skins.json.bak'), 'utf8')).toBe(wrongShape);
+  });
+
+  it('setActiveSkinName() rejects an unknown skin, keeps the active one and notifies no one', async () => {
+    const { load } = await emitMainProcess('skins-unknown', { includeSkins: true });
+    const store = await load('skinsStore.js');
+    await store.setSkins([{ name: 'dark', css: '' }]);
+    store.setActiveSkinName('dark');
+    const notified: unknown[] = [];
+    store.onSkinsChange((changed: unknown) => notified.push(changed));
+
+    expect(() => store.setActiveSkinName('missing')).toThrow('Unknown skin "missing"');
+
+    expect(store.getActiveSkinName()).toBe('dark');
+    expect(notified).toEqual([]);
   });
 });
 

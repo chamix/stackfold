@@ -741,12 +741,10 @@ registerAction('patchFile', {
 // ---------------------------------------------------------------------------
 // deriveAnswer (Task 036 — .agents/specs/arch-001-task036-derived-answers.md
 // §Step 1 item 5): a hook action that computes a new `answers` entry from an
-// existing one, via one of a fixed, closed set of transforms. Exists for the
-// `electron-ts` → `electron-stackfold` migration (future work, not part of
-// this task), which needs `packageName`/`bridgeGlobal`-shaped values
+// existing one, via one of a fixed, closed set of transforms. Exists for
+// `electron-stackfold`, which needs `packageName`/`bridgeGlobal`-shaped values
 // available as real `answers` entries a scaffold's own `steps`/`hooks` can
-// reference — today those are computed inline inside `templates.ts`'s own
-// `resolveContext()`, invisible to a `ScaffoldDefinition`.
+// reference.
 //
 // `literalKeys: ['from', 'to', 'transform', 'suffix']`: all four are field
 // names/mode selectors the scaffold author writes at authoring time — which
@@ -768,10 +766,7 @@ registerAction('patchFile', {
 // `current-year` reads `Date.now()` (via `new Date()`) directly, with no
 // injectable clock: `compileScaffold()`'s public signature does not thread a
 // clock through to hook handlers, and adding one for this single case isn't
-// worth the ripple. The existing `electron-ts` plugin's own `year` field is
-// still produced the normal way (`resolveContext(answers, now)`, clock
-// injected by its caller) — this transform only matters for a
-// `ScaffoldDefinition` that wants a copyright year as a real `answers` entry.
+// worth the ripple.
 // ---------------------------------------------------------------------------
 
 const deriveAnswerSchema = z
@@ -808,12 +803,9 @@ registerAction('deriveAnswer', {
   literalKeys: ['from', 'to', 'transform', 'suffix'],
   handler: (params, _ports, answers): void => {
     const { from, to, transform, suffix } = params as z.infer<typeof deriveAnswerSchema>;
-    // Backlog item (same cross-verification, 2026-10-22; fixed Task 046,
-    // 2026-10-27): a `from` that doesn't name a real `answers` entry
-    // (typo, or an answer never populated) used to silence into `''`
-    // via `answers[from] ?? ''`, unlike the rest of the vocabulary
-    // (`patchFile` throws if its target doesn't exist; `electron-ts`
-    // throws if `appName` is missing). `current-year` is exempt: it
+    // A `from` that doesn't name a real `answers` entry (typo, or an answer
+    // never populated) must fail loudly, like the rest of the vocabulary
+    // (`patchFile` throws if its target doesn't exist). `current-year` is exempt: it
     // never reads `answers[from]` at all (`from` is accepted but
     // unused for that one case, by design — see the file-level comment
     // above this block).

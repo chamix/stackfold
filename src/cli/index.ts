@@ -23,7 +23,6 @@ import { InquirerPrompter } from '../infra/prompter.js';
 // stackfold-plugin-imports:start
 import { compileScaffold, type ScaffoldDefinition } from '../core/authoring.js';
 import { JsonLogicExpressionEvaluator } from '../infra/expressionEvaluator.js';
-import { electronTsPlugin } from '../plugins/electron-ts/index.js';
 // stackfold-plugin-imports:end
 
 /**
@@ -45,7 +44,6 @@ import { electronTsPlugin } from '../plugins/electron-ts/index.js';
 const expressionEvaluator = new JsonLogicExpressionEvaluator();
 
 const staticRegistry = new StaticPluginRegistry([
-  electronTsPlugin,
   compileScaffold(
     (await import('../plugins/electron-stackfold/scaffold.json', { with: { type: 'json' } })).default as ScaffoldDefinition,
     expressionEvaluator

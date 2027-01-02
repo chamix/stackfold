@@ -8,9 +8,7 @@
  * `escapeScriptClose()`, `json()`/`JSON.stringify`) and would reject
  * legitimate input (an author name with an apostrophe, for instance).
  *
- * Also the single source of truth for `MAX_PACKAGE_NAME_LENGTH`
- * (previously duplicated verbatim in both `electron-ts/templates.ts` and
- * `web-app/shared-questions.ts`).
+ * Also the single source of truth for `MAX_PACKAGE_NAME_LENGTH`.
  */
 import { z } from 'zod';
 import type { QuestionConstraints } from './types.js';

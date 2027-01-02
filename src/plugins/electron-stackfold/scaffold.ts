@@ -133,8 +133,7 @@ const vitest = mountFragment(
 export default defineScaffold({
   id: 'electron-stackfold',
   description:
-    'Electron + TypeScript desktop app shell (sandboxed windows, external-link policy, narrow preload bridge); ' +
-    'successor of the deprecated electron-ts.',
+    'Electron + TypeScript desktop app shell (sandboxed windows, external-link policy, narrow preload bridge).',
   help: {
     name: 'Electron + TypeScript',
     details:
@@ -142,7 +141,6 @@ export default defineScaffold({
       'renderer, a narrow typed preload bridge (no raw ipcRenderer exposure), and a policy that opens external ' +
       'links in the OS browser instead of a new Electron window. Settings (Dark Mode), Skins (user-editable ' +
       'visual presets) and About/Help windows are optional, prompted during init. ' +
-      'Successor of the deprecated electron-ts (same output). ' +
       'Requires Node 22+ and enough disk/network for the Electron binary download on first `npm install`.',
   },
 

@@ -711,20 +711,18 @@ describe('compileScaffold — per-step "when" conditionals', () => {
     });
   });
 
-  // Acceptance criterion 5's last bullet: de-risk real JSONLogic `or`/`!==`
-  // semantics against the exact shapes `electron-ts`'s own
-  // `needsRendererSplit`/`hasAuthor` conditions use today, ahead of the
-  // future `electron-stackfold` migration (spec's Hallazgo A). Wired through
+  // Real JSONLogic `or`/`!==` semantics against the shapes
+  // `electron-stackfold`'s renderer-split and author conditions use. Wired through
   // `compileScaffold()` end-to-end with the real adapter, not `FakeEvaluator`
   // — `FakeEvaluator` only understands `var`/`const` and cannot exercise
   // `or`/`!==` at all.
-  describe('real JSONLogic or/!== semantics — electron-ts\'s needsRendererSplit/hasAuthor conditions', () => {
+  describe('real JSONLogic or/!== semantics — the needsRendererSplit/hasAuthor conditions', () => {
     const needsRendererSplit = { or: [{ var: 'includeSettings' }, { var: 'includeSkins' }] };
     const hasAuthor = { '!==': [{ var: 'author' }, ''] };
 
     function rendererSplitDefinition(): ScaffoldDefinition {
       return definition({
-        id: 'electron-ts-like',
+        id: 'electron-like',
         steps: [
           { action: 'writeFile', params: { path: 'renderer/index.ts', content: 'renderer' }, when: needsRendererSplit },
           { action: 'writeFile', params: { path: 'LICENSE', content: 'by {{author}}' }, when: hasAuthor },
@@ -1661,11 +1659,9 @@ describe('built-in action: deriveAnswer (hook) — Task 036', () => {
     });
   });
 
-  // Backlog item (same cross-verification, 2026-10-22; fixed Task 046,
-  // 2026-10-27): `answers[from]` being `undefined` (a typo'd `from`, or
-  // a step ordering issue) used to silence into `''` via `?? ''`,
-  // unlike the rest of the vocabulary (`patchFile` throws if its target
-  // doesn't exist; `electron-ts` throws if `appName` is missing).
+  // An undefined `answers[from]` (a typo'd `from`, or a step ordering issue)
+  // must fail loudly, like the rest of the vocabulary (`patchFile` throws if
+  // its target doesn't exist).
   describe('throws when "from" names an answers key that is undefined (Task 046)', () => {
     it('throws for transform: npm-slug when answers[from] is undefined', () => {
       const kind = deriveAnswerKind();
@@ -1898,15 +1894,8 @@ describe('built-in action: runHookCommand (hook)', () => {
 });
 
 /**
- * Direct unit coverage for `core/stringTransforms.ts` (Task 036). This
- * module has no `electron-ts`-specific test file of its own — its only
- * existing coverage was indirect, through `electron-ts-plugin.test.ts`'s
- * `resolveContext()` tests — and a new `tests/unit/stringTransforms.test.ts`
- * is out of this task's scope (`.agents/current_scope.json` names
- * `tests/unit/authoring.test.ts` only), so these cases live here instead,
- * in their own describe block. See the delegation's report for the explicit
- * flag to the Lead about whether a follow-up should relocate this block to
- * its own file.
+ * Direct unit coverage for `core/stringTransforms.ts`, which has no test file
+ * of its own.
  */
 describe('core/stringTransforms.ts — toPackageName / toBridgeGlobal (Task 036, direct coverage)', () => {
   describe('toPackageName', () => {
